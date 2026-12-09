@@ -26,7 +26,15 @@ export async function POST(request: Request) {
     if (existing) throw new WorkspaceError("This account already belongs to a center.", 409);
     if (existingCenter) throw new WorkspaceError("A center already exists. Ask its administrator for an invitation.", 409);
     const center = await db.$transaction(async (tx) => {
-      const created = await tx.center.create({ data: { name: parsed.data.name } });
+      const created = await tx.center.create({
+        data: {
+          name: parsed.data.name,
+          mode: parsed.data.mode ?? "SOLO",
+          timezone: parsed.data.timezone ?? "Asia/Ho_Chi_Minh",
+          currency: parsed.data.currency ?? "VND",
+          locale: parsed.data.locale ?? "en",
+        },
+      });
       await tx.membership.create({ data: { centerId: created.id, userId: session.user.id, role: "OWNER" } });
       return created;
     });

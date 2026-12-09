@@ -13,6 +13,12 @@ enum CenterRole {
   TEACHER
 }
 
+enum CenterMode {
+  SOLO
+  TEAM
+  MANAGED
+}
+
 enum RecordStatus {
   ACTIVE
   ARCHIVED
@@ -30,6 +36,9 @@ enum AttendanceStatus {
   ABSENT
   LATE
   EXCUSED
+  ABSENT_WITH_NOTICE
+  ABSENT_WITHOUT_NOTICE
+  CENTRE_CANCELLED
 }
 
 enum AssignmentStatus {
@@ -51,25 +60,79 @@ enum LibraryScope {
   CLASS
 }
 
+enum TuitionType {
+  FIXED_PERIOD
+  PACKAGE
+}
+
+enum ChargeStatus {
+  OPEN
+  PARTIAL
+  PAID
+  CANCELLED
+}
+
+enum PaymentMethod {
+  CASH
+  BANK_TRANSFER
+  OTHER
+}
+
+enum MessageType {
+  LEARNING
+  ATTENDANCE
+  HOMEWORK
+  PROGRESS
+  FEE
+  ANNOUNCEMENT
+}
+
+enum MessageChannel {
+  EMAIL
+  COPY
+}
+
+enum MessageStatus {
+  DRAFT
+  SENT
+  FAILED
+}
+
+enum CreditKind {
+  LESSON
+  MONEY
+}
+
 model User {
-  id                       String            @id @default(cuid())
+  id                       String               @id @default(cuid())
   name                     String
-  email                    String            @unique
-  emailVerified            Boolean           @default(false)
+  email                    String               @unique
+  emailVerified            Boolean              @default(false)
   image                    String?
-  createdAt                DateTime          @default(now())
-  updatedAt                DateTime          @updatedAt
-  sessions                 Session[]         @relation("AuthSessionUser")
+  createdAt                DateTime             @default(now())
+  updatedAt                DateTime             @updatedAt
+  sessions                 Session[]            @relation("AuthSessionUser")
   accounts                 Account[]
   membership               Membership?
-  assignedLearners         Learner[]         @relation("LearnerTeacher")
-  taughtSessions           TeachingSession[] @relation("SessionTeacher")
+  assignedLearners         Learner[]            @relation("LearnerTeacher")
+  taughtSessions           TeachingSession[]    @relation("SessionTeacher")
   lessonNotes              LessonNote[]
   progressUpdates          ProgressUpdate[]
-  invitationsSent          Invitation[]      @relation("InvitationSender")
-  transferRequestsSent     TransferRequest[] @relation("TransferRequester")
-  transferRequestsReceived TransferRequest[] @relation("TransferRecipient")
-  documentsUploaded        LibraryDocument[] @relation("LibraryDocumentUploader")
+  invitationsSent          Invitation[]         @relation("InvitationSender")
+  transferRequestsSent     TransferRequest[]    @relation("TransferRequester")
+  transferRequestsReceived TransferRequest[]    @relation("TransferRecipient")
+  documentsUploaded        LibraryDocument[]    @relation("LibraryDocumentUploader")
+  mainClasses              TeachingGroup[]      @relation("ClassMainTeacher")
+  enrolmentsTaught         Enrolment[]          @relation("EnrolmentTeacher")
+  participantsMarked       SessionParticipant[] @relation("ParticipantMarker")
+  coversTaught             SessionCover[]       @relation("SessionCoverTeacher")
+  coversGranted            SessionCover[]       @relation("SessionCoverGranter")
+  paymentsRecorded         Payment[]
+  messagesAuthored         Message[]
+  auditEvents              AuditEvent[]
+  cancelledSessions        TeachingSession[]    @relation("SessionCanceller")
+  materialsUploaded        Material[]           @relation("MaterialUploader")
+  enrolmentsCreated        Enrolment[]          @relation("EnrolmentCreator")
 }
 
 model Session {
@@ -117,24 +180,40 @@ model Verification {
 }
 
 model Center {
-  id          String            @id @default(cuid())
-  singleton   Boolean           @unique @default(true)
-  name        String
-  timezone    String            @default("Asia/Ho_Chi_Minh")
-  createdAt   DateTime          @default(now())
-  updatedAt   DateTime          @updatedAt
-  memberships Membership[]
-  learners    Learner[]
-  groups      TeachingGroup[]
-  grades      Grade[]
-  sessions    TeachingSession[]
-  lessons     Lesson[]
-  notes       LessonNote[]
-  assignments Assignment[]
-  progress    ProgressUpdate[]
-  invitations Invitation[]
-  transfers   TransferRequest[]
-  documents   LibraryDocument[]
+  id                String               @id @default(cuid())
+  singleton         Boolean              @unique @default(true)
+  name              String
+  timezone          String               @default("Asia/Ho_Chi_Minh")
+  mode              CenterMode           @default(MANAGED)
+  currency          String               @default("VND")
+  locale            String               @default("en")
+  createdAt         DateTime             @default(now())
+  updatedAt         DateTime             @updatedAt
+  memberships       Membership[]
+  learners          Learner[]
+  groups            TeachingGroup[]
+  grades            Grade[]
+  sessions          TeachingSession[]
+  lessons           Lesson[]
+  notes             LessonNote[]
+  assignments       Assignment[]
+  progress          ProgressUpdate[]
+  invitations       Invitation[]
+  transfers         TransferRequest[]
+  documents         LibraryDocument[]
+  enrolments        Enrolment[]
+  parentContacts    ParentContact[]
+  schedulePatterns  SchedulePattern[]
+  participants      SessionParticipant[]
+  sessionCovers     SessionCover[]
+  charges           Charge[]
+  payments          Payment[]
+  creditEntries     CreditEntry[]
+  messages          Message[]
+  messageRecipients MessageRecipient[]
+  auditEvents       AuditEvent[]
+  tuitionPlans      TuitionPlan[]
+  materials         Material[]
 }
 
 model Grade {
@@ -169,7 +248,7 @@ model Membership {
 }
 
 model Learner {
-  id                String            @id @default(cuid())
+  id                String               @id @default(cuid())
   centerId          String
   assignedTeacherId String?
   name              String
@@ -178,42 +257,58 @@ model Learner {
   level             String?
   goal              String?
   notes             String?
-  status            RecordStatus      @default(ACTIVE)
-  createdAt         DateTime          @default(now())
-  updatedAt         DateTime          @updatedAt
-  center            Center            @relation(fields: [centerId], references: [id], onDelete: Cascade)
-  assignedTeacher   User?             @relation("LearnerTeacher", fields: [assignedTeacherId], references: [id], onDelete: SetNull)
+  status            RecordStatus         @default(ACTIVE)
+  createdAt         DateTime             @default(now())
+  updatedAt         DateTime             @updatedAt
+  center            Center               @relation(fields: [centerId], references: [id], onDelete: Cascade)
+  assignedTeacher   User?                @relation("LearnerTeacher", fields: [assignedTeacherId], references: [id], onDelete: SetNull)
   groupLinks        GroupLearner[]
   sessions          TeachingSession[]
   lessonNotes       LessonNote[]
   assignments       Assignment[]
   progressUpdates   ProgressUpdate[]
   transferRequests  TransferRequest[]
+  enrolments        Enrolment[]
+  parentContacts    ParentContact[]
+  sessionParts      SessionParticipant[]
+  assignmentTargets AssignmentTarget[]
+  charges           Charge[]
+  payments          Payment[]
+  creditEntries     CreditEntry[]
+  messageRecipients MessageRecipient[]
 
   @@index([centerId, status])
   @@index([assignedTeacherId])
 }
 
 model TeachingGroup {
-  id          String            @id @default(cuid())
-  centerId    String
-  gradeId     String?
-  name        String
-  level       String?
-  description String?
-  status      RecordStatus      @default(ACTIVE)
-  createdAt   DateTime          @default(now())
-  updatedAt   DateTime          @updatedAt
-  center      Center            @relation(fields: [centerId], references: [id], onDelete: Cascade)
-  grade       Grade?            @relation(fields: [gradeId], references: [id], onDelete: SetNull)
-  learners    GroupLearner[]
-  sessions    TeachingSession[]
-  assignments Assignment[]
-  documents   LibraryDocument[]
+  id               String            @id @default(cuid())
+  centerId         String
+  gradeId          String?
+  mainTeacherId    String?
+  name             String
+  subject          String?
+  level            String?
+  description      String?
+  status           RecordStatus      @default(ACTIVE)
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+  center           Center            @relation(fields: [centerId], references: [id], onDelete: Cascade)
+  grade            Grade?            @relation(fields: [gradeId], references: [id], onDelete: SetNull)
+  mainTeacher      User?             @relation("ClassMainTeacher", fields: [mainTeacherId], references: [id], onDelete: SetNull)
+  learners         GroupLearner[]
+  sessions         TeachingSession[]
+  assignments      Assignment[]
+  documents        LibraryDocument[]
+  enrolments       Enrolment[]
+  schedulePatterns SchedulePattern[]
+  materials        Material[]
+  transferRequests TransferRequest[]
 
   @@unique([centerId, name])
   @@index([centerId, status])
   @@index([gradeId])
+  @@index([mainTeacherId])
 }
 
 model GroupLearner {
@@ -226,28 +321,148 @@ model GroupLearner {
   @@id([groupId, learnerId])
 }
 
-model TeachingSession {
-  id         String           @id @default(cuid())
-  centerId   String
-  teacherId  String
-  learnerId  String?
-  groupId    String?
-  title      String
-  startsAt   DateTime
-  endsAt     DateTime
-  status     SessionStatus    @default(SCHEDULED)
-  attendance AttendanceStatus @default(NOT_MARKED)
-  location   String?
-  createdAt  DateTime         @default(now())
-  updatedAt  DateTime         @updatedAt
-  center     Center           @relation(fields: [centerId], references: [id], onDelete: Cascade)
-  teacher    User             @relation("SessionTeacher", fields: [teacherId], references: [id], onDelete: Restrict)
-  learner    Learner?         @relation(fields: [learnerId], references: [id], onDelete: SetNull)
-  group      TeachingGroup?   @relation(fields: [groupId], references: [id], onDelete: SetNull)
-  notes      LessonNote[]
+model Enrolment {
+  id               String               @id @default(cuid())
+  centerId         String
+  learnerId        String
+  groupId          String?
+  teacherId        String?
+  subject          String?
+  level            String?
+  startDate        DateTime             @default(now())
+  endDate          DateTime?
+  status           RecordStatus         @default(ACTIVE)
+  firstChargeMode  String?
+  firstChargeNote  String?
+  createdById      String?
+  createdAt        DateTime             @default(now())
+  updatedAt        DateTime             @updatedAt
+  center           Center               @relation(fields: [centerId], references: [id], onDelete: Cascade)
+  learner          Learner              @relation(fields: [learnerId], references: [id], onDelete: Cascade)
+  group            TeachingGroup?       @relation(fields: [groupId], references: [id], onDelete: SetNull)
+  teacher          User?                @relation("EnrolmentTeacher", fields: [teacherId], references: [id], onDelete: SetNull)
+  createdBy        User?                @relation("EnrolmentCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  tuitionPlan      TuitionPlan?
+  charges          Charge[]
+  transferRequests TransferRequest[]
+  participants     SessionParticipant[]
 
+  @@index([centerId, learnerId, status])
+  @@index([groupId, status])
+  @@index([teacherId, status])
+}
+
+model SchedulePattern {
+  id               String              @id @default(cuid())
+  centerId         String
+  groupId          String
+  weekdays         String
+  startTime        String
+  endTime          String
+  timezone         String              @default("Asia/Ho_Chi_Minh")
+  effectiveFrom    DateTime
+  effectiveTo      DateTime?
+  active           Boolean             @default(true)
+  generatedThrough DateTime?
+  createdAt        DateTime            @default(now())
+  updatedAt        DateTime            @updatedAt
+  center           Center              @relation(fields: [centerId], references: [id], onDelete: Cascade)
+  group            TeachingGroup       @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  exceptions       ScheduleException[]
+  sessions         TeachingSession[]
+
+  @@index([centerId, groupId, active])
+}
+
+model ScheduleException {
+  id        String          @id @default(cuid())
+  patternId String
+  date      DateTime
+  reason    String?
+  pattern   SchedulePattern @relation(fields: [patternId], references: [id], onDelete: Cascade)
+
+  @@unique([patternId, date])
+}
+
+model TeachingSession {
+  id              String               @id @default(cuid())
+  centerId        String
+  teacherId       String
+  learnerId       String?
+  groupId         String?
+  patternId       String?
+  title           String
+  startsAt        DateTime
+  endsAt          DateTime
+  status          SessionStatus        @default(SCHEDULED)
+  attendance      AttendanceStatus     @default(NOT_MARKED)
+  location        String?
+  completedAt     DateTime?
+  cancelledAt     DateTime?
+  cancelledById   String?
+  cancelledReason String?
+  makeUpForId     String?
+  createdAt       DateTime             @default(now())
+  updatedAt       DateTime             @updatedAt
+  center          Center               @relation(fields: [centerId], references: [id], onDelete: Cascade)
+  teacher         User                 @relation("SessionTeacher", fields: [teacherId], references: [id], onDelete: Restrict)
+  cancelledBy     User?                @relation("SessionCanceller", fields: [cancelledById], references: [id], onDelete: SetNull)
+  learner         Learner?             @relation(fields: [learnerId], references: [id], onDelete: SetNull)
+  group           TeachingGroup?       @relation(fields: [groupId], references: [id], onDelete: SetNull)
+  pattern         SchedulePattern?     @relation(fields: [patternId], references: [id], onDelete: SetNull)
+  makeUpFor       TeachingSession?     @relation("MakeUpSessions", fields: [makeUpForId], references: [id], onDelete: SetNull)
+  makeUps         TeachingSession[]    @relation("MakeUpSessions")
+  notes           LessonNote[]
+  participants    SessionParticipant[]
+  covers          SessionCover[]
+  materials       Material[]
+
+  @@unique([patternId, startsAt])
   @@index([centerId, startsAt])
   @@index([teacherId, startsAt])
+  @@index([patternId])
+}
+
+model SessionParticipant {
+  id             String           @id @default(cuid())
+  centerId       String
+  sessionId      String
+  learnerId      String
+  attendance     AttendanceStatus @default(NOT_MARKED)
+  noticeGiven    Boolean          @default(false)
+  effectStatus   String?
+  feeEffect      String?
+  feeDelta       Int              @default(0)
+  creditEntryId  String?
+  overrideReason String?
+  enrolmentId    String?
+  markedById     String?
+  markedAt       DateTime?
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+  center         Center           @relation(fields: [centerId], references: [id], onDelete: Cascade)
+  session        TeachingSession  @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  learner        Learner          @relation(fields: [learnerId], references: [id], onDelete: Cascade)
+  enrolment      Enrolment?       @relation(fields: [enrolmentId], references: [id], onDelete: SetNull)
+  markedBy       User?            @relation("ParticipantMarker", fields: [markedById], references: [id], onDelete: SetNull)
+
+  @@unique([sessionId, learnerId])
+  @@index([centerId, learnerId])
+}
+
+model SessionCover {
+  id          String          @id @default(cuid())
+  centerId    String
+  sessionId   String
+  teacherId   String
+  grantedById String
+  createdAt   DateTime        @default(now())
+  center      Center          @relation(fields: [centerId], references: [id], onDelete: Cascade)
+  session     TeachingSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  teacher     User            @relation("SessionCoverTeacher", fields: [teacherId], references: [id], onDelete: Cascade)
+  grantedBy   User            @relation("SessionCoverGranter", fields: [grantedById], references: [id], onDelete: Cascade)
+
+  @@unique([sessionId, teacherId])
 }
 
 model Lesson {
@@ -267,40 +482,57 @@ model Lesson {
 }
 
 model LessonNote {
-  id        String           @id @default(cuid())
-  centerId  String
-  learnerId String
-  teacherId String
-  sessionId String?
-  title     String
-  content   String
-  createdAt DateTime         @default(now())
-  updatedAt DateTime         @updatedAt
-  center    Center           @relation(fields: [centerId], references: [id], onDelete: Cascade)
-  learner   Learner          @relation(fields: [learnerId], references: [id], onDelete: Cascade)
-  teacher   User             @relation(fields: [teacherId], references: [id], onDelete: Restrict)
-  session   TeachingSession? @relation(fields: [sessionId], references: [id], onDelete: SetNull)
+  id         String           @id @default(cuid())
+  centerId   String
+  learnerId  String
+  teacherId  String
+  sessionId  String?
+  title      String
+  content    String
+  visibility String           @default("PRIVATE")
+  createdAt  DateTime         @default(now())
+  updatedAt  DateTime         @updatedAt
+  center     Center           @relation(fields: [centerId], references: [id], onDelete: Cascade)
+  learner    Learner          @relation(fields: [learnerId], references: [id], onDelete: Cascade)
+  teacher    User             @relation(fields: [teacherId], references: [id], onDelete: Restrict)
+  session    TeachingSession? @relation(fields: [sessionId], references: [id], onDelete: SetNull)
 
   @@index([centerId, learnerId, createdAt])
 }
 
 model Assignment {
-  id          String           @id @default(cuid())
+  id          String             @id @default(cuid())
   centerId    String
   learnerId   String?
   groupId     String?
   title       String
   description String?
   dueAt       DateTime?
-  status      AssignmentStatus @default(ASSIGNED)
+  status      AssignmentStatus   @default(ASSIGNED)
   completedAt DateTime?
-  createdAt   DateTime         @default(now())
-  updatedAt   DateTime         @updatedAt
-  center      Center           @relation(fields: [centerId], references: [id], onDelete: Cascade)
-  learner     Learner?         @relation(fields: [learnerId], references: [id], onDelete: Cascade)
-  group       TeachingGroup?   @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  createdAt   DateTime           @default(now())
+  updatedAt   DateTime           @updatedAt
+  center      Center             @relation(fields: [centerId], references: [id], onDelete: Cascade)
+  learner     Learner?           @relation(fields: [learnerId], references: [id], onDelete: Cascade)
+  group       TeachingGroup?     @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  targets     AssignmentTarget[]
 
   @@index([centerId, status, dueAt])
+}
+
+model AssignmentTarget {
+  id           String           @id @default(cuid())
+  assignmentId String
+  learnerId    String
+  status       AssignmentStatus @default(ASSIGNED)
+  completedAt  DateTime?
+  createdAt    DateTime         @default(now())
+  updatedAt    DateTime         @updatedAt
+  assignment   Assignment       @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
+  learner      Learner          @relation(fields: [learnerId], references: [id], onDelete: Cascade)
+
+  @@unique([assignmentId, learnerId])
+  @@index([learnerId, status])
 }
 
 model ProgressUpdate {
@@ -308,10 +540,12 @@ model ProgressUpdate {
   centerId   String
   learnerId  String
   teacherId  String
+  sessionId  String?
   subject    String
   metric     String?
   score      Float?
   note       String?
+  visibility String   @default("PRIVATE")
   recordedAt DateTime @default(now())
   createdAt  DateTime @default(now())
   center     Center   @relation(fields: [centerId], references: [id], onDelete: Cascade)
@@ -319,6 +553,175 @@ model ProgressUpdate {
   teacher    User     @relation(fields: [teacherId], references: [id], onDelete: Restrict)
 
   @@index([centerId, learnerId, recordedAt])
+}
+
+model ParentContact {
+  id                String             @id @default(cuid())
+  centerId          String
+  learnerId         String
+  name              String
+  relationship      String             @default("Parent")
+  email             String?
+  phone             String?
+  isPrimary         Boolean            @default(false)
+  receivesUpdates   Boolean            @default(true)
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+  center            Center             @relation(fields: [centerId], references: [id], onDelete: Cascade)
+  learner           Learner            @relation(fields: [learnerId], references: [id], onDelete: Cascade)
+  messageRecipients MessageRecipient[]
+
+  @@index([learnerId])
+  @@index([centerId, email])
+}
+
+model TuitionPlan {
+  id          String      @id @default(cuid())
+  centerId    String
+  enrolmentId String      @unique
+  type        TuitionType
+  amount      Int
+  periodType  String?
+  periodStart DateTime?
+  periodEnd   DateTime?
+  credits     Int?
+  purchasedAt DateTime    @default(now())
+  expiresAt   DateTime?
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+  center      Center      @relation(fields: [centerId], references: [id], onDelete: Cascade)
+  enrolment   Enrolment   @relation(fields: [enrolmentId], references: [id], onDelete: Cascade)
+
+  @@index([centerId])
+}
+
+model Charge {
+  id              String              @id @default(cuid())
+  centerId        String
+  learnerId       String
+  enrolmentId     String?
+  description     String
+  amount          Int
+  dueAt           DateTime?
+  status          ChargeStatus        @default(OPEN)
+  source          String?
+  note            String?
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
+  cancelledAt     DateTime?
+  cancelledReason String?
+  center          Center              @relation(fields: [centerId], references: [id], onDelete: Cascade)
+  learner         Learner             @relation(fields: [learnerId], references: [id], onDelete: Cascade)
+  enrolment       Enrolment?          @relation(fields: [enrolmentId], references: [id], onDelete: SetNull)
+  allocations     PaymentAllocation[]
+
+  @@index([centerId, learnerId, status])
+  @@index([enrolmentId])
+}
+
+model Payment {
+  id             String              @id @default(cuid())
+  centerId       String
+  learnerId      String
+  amount         Int
+  method         PaymentMethod
+  reference      String?
+  note           String?
+  recordedById   String
+  recordedAt     DateTime            @default(now())
+  reversedAt     DateTime?
+  reversalReason String?
+  createdAt      DateTime            @default(now())
+  center         Center              @relation(fields: [centerId], references: [id], onDelete: Cascade)
+  learner        Learner             @relation(fields: [learnerId], references: [id], onDelete: Cascade)
+  recordedBy     User                @relation(fields: [recordedById], references: [id], onDelete: Restrict)
+  allocations    PaymentAllocation[]
+
+  @@index([centerId, learnerId, recordedAt])
+}
+
+model PaymentAllocation {
+  id        String  @id @default(cuid())
+  paymentId String
+  chargeId  String
+  amount    Int
+  payment   Payment @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  charge    Charge  @relation(fields: [chargeId], references: [id], onDelete: Cascade)
+
+  @@unique([paymentId, chargeId])
+  @@index([chargeId])
+}
+
+model CreditEntry {
+  id              String     @id @default(cuid())
+  centerId        String
+  learnerId       String
+  kind            CreditKind
+  quantity        Int
+  remaining       Int
+  reason          String
+  sourceSessionId String?
+  expiresAt       DateTime?
+  createdAt       DateTime   @default(now())
+  center          Center     @relation(fields: [centerId], references: [id], onDelete: Cascade)
+  learner         Learner    @relation(fields: [learnerId], references: [id], onDelete: Cascade)
+
+  @@index([centerId, learnerId, kind])
+}
+
+model Message {
+  id         String             @id @default(cuid())
+  centerId   String
+  type       MessageType
+  authorId   String
+  subject    String
+  body       String
+  channel    MessageChannel
+  status     MessageStatus      @default(DRAFT)
+  sentAt     DateTime?
+  createdAt  DateTime           @default(now())
+  updatedAt  DateTime           @updatedAt
+  center     Center             @relation(fields: [centerId], references: [id], onDelete: Cascade)
+  author     User               @relation(fields: [authorId], references: [id], onDelete: Restrict)
+  recipients MessageRecipient[]
+
+  @@index([centerId, type, createdAt])
+  @@index([authorId])
+}
+
+model MessageRecipient {
+  id              String         @id @default(cuid())
+  centerId        String
+  messageId       String
+  learnerId       String
+  parentContactId String?
+  deliveryStatus  String         @default("PENDING")
+  createdAt       DateTime       @default(now())
+  center          Center         @relation(fields: [centerId], references: [id], onDelete: Cascade)
+  message         Message        @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  learner         Learner        @relation(fields: [learnerId], references: [id], onDelete: Cascade)
+  parentContact   ParentContact? @relation(fields: [parentContactId], references: [id], onDelete: SetNull)
+
+  @@index([messageId])
+  @@index([learnerId])
+}
+
+model AuditEvent {
+  id         String   @id @default(cuid())
+  centerId   String
+  actorId    String?
+  entityType String
+  entityId   String
+  action     String
+  reason     String?
+  before     Json?
+  after      Json?
+  createdAt  DateTime @default(now())
+  center     Center   @relation(fields: [centerId], references: [id], onDelete: Cascade)
+  actor      User?    @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([centerId, entityType, createdAt])
+  @@index([entityId])
 }
 
 model Invitation {
@@ -329,7 +732,9 @@ model Invitation {
   tokenHash   String     @unique
   expiresAt   DateTime
   acceptedAt  DateTime?
+  revokedAt   DateTime?
   invitedById String
+  lastSentAt  DateTime?  @default(now())
   createdAt   DateTime   @default(now())
   center      Center     @relation(fields: [centerId], references: [id], onDelete: Cascade)
   invitedBy   User       @relation("InvitationSender", fields: [invitedById], references: [id], onDelete: Cascade)
@@ -340,7 +745,9 @@ model Invitation {
 model TransferRequest {
   id              String         @id @default(cuid())
   centerId        String
-  learnerId       String
+  learnerId       String?
+  groupId         String?
+  enrolmentId     String?
   requesterId     String
   targetTeacherId String
   status          TransferStatus @default(PENDING)
@@ -349,7 +756,9 @@ model TransferRequest {
   createdAt       DateTime       @default(now())
   respondedAt     DateTime?
   center          Center         @relation(fields: [centerId], references: [id], onDelete: Cascade)
-  learner         Learner        @relation(fields: [learnerId], references: [id], onDelete: Cascade)
+  learner         Learner?       @relation(fields: [learnerId], references: [id], onDelete: SetNull)
+  group           TeachingGroup? @relation(fields: [groupId], references: [id], onDelete: SetNull)
+  enrolment       Enrolment?     @relation(fields: [enrolmentId], references: [id], onDelete: SetNull)
   requester       User           @relation("TransferRequester", fields: [requesterId], references: [id], onDelete: Cascade)
   targetTeacher   User           @relation("TransferRecipient", fields: [targetTeacherId], references: [id], onDelete: Cascade)
 
@@ -357,6 +766,27 @@ model TransferRequest {
   @@index([requesterId, status])
   @@index([targetTeacherId, status])
   @@index([learnerId, status])
+  @@index([groupId, status])
+  @@index([enrolmentId, status])
+}
+
+model Material {
+  id           String           @id @default(cuid())
+  centerId     String
+  sessionId    String?
+  groupId      String?
+  title        String
+  url          String?
+  documentId   String?
+  uploadedById String?
+  createdAt    DateTime         @default(now())
+  center       Center           @relation(fields: [centerId], references: [id], onDelete: Cascade)
+  session      TeachingSession? @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  group        TeachingGroup?   @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  uploadedBy   User?            @relation("MaterialUploader", fields: [uploadedById], references: [id], onDelete: SetNull)
+
+  @@index([centerId, sessionId])
+  @@index([groupId])
 }
 
 model LibraryDocument {

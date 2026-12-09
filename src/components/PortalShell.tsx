@@ -5,21 +5,24 @@ import { usePathname, useRouter } from "next/navigation";
 import { useState } from "react";
 import {
   ArrowRightLeft, BookOpenCheck, CalendarDays, ChartNoAxesColumnIncreasing, ClipboardList, Files,
-  GraduationCap, LayoutDashboard, LogOut, Menu, NotebookPen, Settings2, Users, UsersRound, X,
+  GraduationCap, LayoutDashboard, LogOut, Menu, MessageSquare, NotebookPen, ReceiptText, Settings2, Users, UsersRound, X,
 } from "lucide-react";
 import { authClient } from "@/lib/auth-client";
 import { LanguageSelect, useLanguage } from "@/components/LanguageProvider";
 
 const nav = [
-  { href: "/dashboard", label: "Overview", icon: LayoutDashboard },
-  { href: "/grades", label: "Grades", icon: GraduationCap },
-  { href: "/learners", label: "Students", icon: GraduationCap },
+  { href: "/dashboard", label: "Today", icon: LayoutDashboard },
+  { href: "/timetable", label: "Timetable", icon: CalendarDays },
   { href: "/groups", label: "Classes", icon: UsersRound },
-  { href: "/schedule", label: "Schedule", icon: CalendarDays },
+  { href: "/learners", label: "Students", icon: GraduationCap },
+  { href: "/fees", label: "Fees", icon: ReceiptText },
+  { href: "/messages", label: "Messages", icon: MessageSquare },
+  { href: "/settings", label: "Settings", icon: Settings2 },
+  { href: "/grades", label: "Grade labels", icon: GraduationCap },
   { href: "/lessons", label: "Lesson library", icon: NotebookPen },
-  { href: "/library", label: "Library", icon: Files },
+  { href: "/library", label: "Materials library", icon: Files },
   { href: "/notes", label: "Session notes", icon: NotebookPen },
-  { href: "/assignments", label: "Assignments", icon: ClipboardList },
+  { href: "/assignments", label: "Homework", icon: ClipboardList },
   { href: "/progress", label: "Progress", icon: ChartNoAxesColumnIncreasing },
   { href: "/transfers", label: "Transfers", icon: ArrowRightLeft },
 ];
@@ -42,8 +45,8 @@ export function PortalShell({ children, userName, centerName, role }: Props) {
     <aside id="workspace-navigation" className={`sidebar ${menuOpen ? "open" : ""}`}>
       <div className="brand"><div className="brand-mark"><BookOpenCheck size={19} /></div><div><div className="brand-name">Classman</div><div className="brand-caption">{t("A calmer way to teach")}</div></div><button className="button-quiet mobile-menu-close" onClick={() => setMenuOpen(false)} aria-label={t("Close menu")}><X size={17} /></button></div>
       <div className="center-switcher"><div className="center-avatar">{centerName.slice(0, 1).toUpperCase()}</div><div className="center-info"><div className="center-name">{centerName}</div><div className="center-label">{t("Tutoring center")}</div></div></div>
-      {[{ title: "Daily work", paths: ["/dashboard", "/schedule", "/notes", "/assignments", "/progress"] }, { title: "Students and classes", paths: ["/learners", "/grades", "/groups", "/transfers"] }, { title: "Teaching resources", paths: ["/lessons", "/library"] }].map((group) => <div key={group.title} className="nav-group"><div className="nav-label">{t(group.title)}</div><nav className="nav-list" aria-label={t(group.title)}>{group.paths.map((path) => { const { href, label, icon: Icon } = nav.find((item) => item.href === path)!; return <Link key={href} href={href} aria-current={pathname === href ? "page" : undefined} className={`nav-link ${pathname === href ? "active" : ""}`} onClick={() => setMenuOpen(false)}><Icon className="nav-icon" strokeWidth={1.8} />{t(label)}</Link>; })}</nav></div>)}
-      {(role === "OWNER" || role === "MANAGER") && <><div className="nav-label" style={{ marginTop: 24 }}>{t("Center")}</div><nav className="nav-list"><Link href="/team" className={`nav-link ${pathname === "/team" ? "active" : ""}`} onClick={() => setMenuOpen(false)}><Users className="nav-icon" strokeWidth={1.8} />{t("Team")}</Link><Link href="/settings" className={`nav-link ${pathname === "/settings" ? "active" : ""}`} onClick={() => setMenuOpen(false)}><Settings2 className="nav-icon" strokeWidth={1.8} />{t("Settings")}</Link></nav></>}
+      {[{ title: "Daily work", paths: ["/dashboard", "/timetable", "/notes", "/assignments", "/progress"] }, { title: "Students and classes", paths: ["/learners", "/groups", "/fees", "/transfers"] }, { title: "Communication", paths: ["/messages", "/settings"] }, { title: "Teaching resources", paths: ["/grades", "/lessons", "/library"] }].map((group) => <div key={group.title} className="nav-group"><div className="nav-label">{t(group.title)}</div><nav className="nav-list" aria-label={t(group.title)}>{group.paths.map((path) => { const { href, label, icon: Icon } = nav.find((item) => item.href === path)!; return <Link key={href} href={href} aria-current={pathname === href ? "page" : undefined} className={`nav-link ${pathname === href ? "active" : ""}`} onClick={() => setMenuOpen(false)}><Icon className="nav-icon" strokeWidth={1.8} />{t(label)}</Link>; })}</nav></div>)}
+      {(role === "OWNER" || role === "MANAGER") && <><div className="nav-label" style={{ marginTop: 24 }}>{t("Center")}</div><nav className="nav-list"><Link href="/team" className={`nav-link ${pathname === "/team" ? "active" : ""}`} onClick={() => setMenuOpen(false)}><Users className="nav-icon" strokeWidth={1.8} />{t("Team and invitations")}</Link></nav></>}
       <div className="sidebar-bottom"><div className="help-card"><div className="help-title">{t("A little help goes a long way")}</div><div className="help-copy">{t("Keep your teaching week thoughtful and your admin light.")}</div><Link href="/lessons" className="help-link">{t("Explore lesson library →")}</Link></div><div className="profile-row"><div className="profile-avatar">{userName.split(" ").map((part) => part[0]).join("").slice(0, 2).toUpperCase()}</div><div className="profile-meta"><div className="profile-name">{userName}</div><div className="profile-role">{t(role.toLowerCase())}</div></div><button className="signout" onClick={signOut} aria-label={t("Sign out")} title={t("Sign out")}><LogOut size={15} /></button></div></div>
     </aside>
     <div className="main-area" id="workspace-content" tabIndex={-1}>

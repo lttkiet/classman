@@ -1,13 +1,16 @@
 import Link from "next/link";
 import {
   ArrowUpRight,
-  BookOpen,
+  BookOpenCheck,
   CalendarCheck2,
   GraduationCap,
+  ReceiptText,
   UsersRound,
 } from "lucide-react";
 import { cookies } from "next/headers";
 import { db } from "@/lib/db";
+import { isManager } from "@/lib/access";
+import { groupAccessWhere, learnerAccessWhere } from "@/lib/access-scope";
 import { requireWorkspace } from "@/lib/workspace";
 import { translate } from "@/lib/i18n";
 import type { Language } from "@/lib/i18n";
@@ -18,6 +21,7 @@ const time = (date: Date, language: Language) =>
     minute: "2-digit",
     timeZone: "Asia/Ho_Chi_Minh",
   }).format(date);
+
 const shortDate = (date: Date, language: Language) =>
   new Intl.DateTimeFormat(language === "vi" ? "vi-VN" : "en", {
     weekday: "short",
@@ -26,6 +30,17 @@ const shortDate = (date: Date, language: Language) =>
     timeZone: "Asia/Ho_Chi_Minh",
   }).format(date);
 
+const dayKey = (date: Date) =>
+  new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Ho_Chi_Minh",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(date);
+
+const money = (value: number) =>
+  new Intl.NumberFormat("vi-VN", { style: "currency", currency: "VND", maximumFractionDigits: 0 }).format(value);
+
 export default async function DashboardPage() {
   const ctx = await requireWorkspace();
   const languageCookie = (await cookies()).get("teach-language")?.value;
@@ -33,97 +48,72 @@ export default async function DashboardPage() {
   const t = (text: string, values?: Record<string, string | number>) =>
     translate(language, text, values);
   const now = new Date();
-  const teacher =
-    ctx.membership.role === "TEACHER" ? { assignedTeacherId: ctx.user.id } : {};
-  const sessionTeacher =
-    ctx.membership.role === "TEACHER" ? { teacherId: ctx.user.id } : {};
-  const assignmentScope =
-    ctx.membership.role === "TEACHER"
-      ? {
-          OR: [
-            { learner: { assignedTeacherId: ctx.user.id } },
-            {
-              group: {
-                learners: {
-                  some: { learner: { assignedTeacherId: ctx.user.id } },
-                },
-              },
-            },
-          ],
-        }
-      : {};
-  const [
-    learnerCount,
-    groupCount,
-    upcomingCount,
-    sessions,
-    pendingCount,
-    assignments,
-    recentProgress,
-  ] = await Promise.all([
-    db.learner.count({
-      where: { centerId: ctx.center.id, status: "ACTIVE", ...teacher },
-    }),
-    db.teachingGroup.count({
-      where: {
-        centerId: ctx.center.id,
-        ...(ctx.membership.role === "TEACHER"
-          ? {
-              learners: {
-                some: { learner: { assignedTeacherId: ctx.user.id } },
-              },
-            }
-          : {}),
-      },
-    }),
-    db.teachingSession.count({
-      where: {
-        centerId: ctx.center.id,
-        startsAt: { gte: now },
-        status: "SCHEDULED",
-        ...sessionTeacher,
-      },
-    }),
+  const today = dayKey(now);
+  const manager = isManager(ctx.membership.role);
+  const learnerScope = manager ? {} : learnerAccessWhere(ctx.user.id);
+  const groupScope = manager ? {} : groupAccessWhere(ctx.user.id);
+  const sessionScope = manager
+    ? {}
+    : { OR: [{ teacherId: ctx.user.id }, { covers: { some: { teacherId: ctx.user.id } } }] };
+
+  const [learnerCount, groupCount, sessions, openHomework, feeRows] = await Promise.all([
+    db.learner.count({ where: { centerId: ctx.center.id, status: "ACTIVE", ...learnerScope } }),
+    db.teachingGroup.count({ where: { centerId: ctx.center.id, status: "ACTIVE", ...groupScope } }),
     db.teachingSession.findMany({
       where: {
         centerId: ctx.center.id,
-        startsAt: { gte: now },
-        status: "SCHEDULED",
-        ...sessionTeacher,
+        startsAt: { gte: new Date(now.getTime() - 12 * 3600000) },
+        status: { not: "CANCELLED" },
+        ...sessionScope,
       },
-      include: { learner: true, group: true, teacher: true },
+      include: {
+        group: { select: { id: true, name: true } },
+        teacher: { select: { id: true, name: true } },
+        participants: { include: { learner: { select: { id: true, name: true } } } },
+        covers: { include: { teacher: { select: { name: true } } } },
+      },
       orderBy: { startsAt: "asc" },
-      take: 4,
+      take: 30,
     }),
-    db.assignment.count({
+    db.assignmentTarget.findMany({
       where: {
-        centerId: ctx.center.id,
         status: { not: "COMPLETED" },
-        ...assignmentScope,
+        assignment: { centerId: ctx.center.id },
+        ...(manager ? {} : { learner: learnerAccessWhere(ctx.user.id) }),
       },
-    }),
-    db.assignment.findMany({
-      where: {
-        centerId: ctx.center.id,
-        status: { not: "COMPLETED" },
-        ...assignmentScope,
+      include: {
+        learner: { select: { id: true, name: true } },
+        assignment: { select: { id: true, title: true, dueAt: true } },
       },
-      include: { learner: true, group: true },
-      orderBy: [{ dueAt: "asc" }, { createdAt: "desc" }],
-      take: 4,
+      orderBy: [{ assignment: { dueAt: "asc" } }, { createdAt: "desc" }],
+      take: 6,
     }),
-    db.progressUpdate.findMany({
-      where: {
-        centerId: ctx.center.id,
-        ...(ctx.membership.role === "TEACHER"
-          ? { learner: { assignedTeacherId: ctx.user.id } }
-          : {}),
-      },
-      include: { learner: true },
-      orderBy: { recordedAt: "desc" },
-      take: 4,
-    }),
+    manager
+      ? db.charge.findMany({
+          where: { centerId: ctx.center.id, status: { not: "CANCELLED" } },
+          include: { allocations: { include: { payment: { select: { reversedAt: true } } } } },
+        })
+      : db.charge.findMany({
+          where: { centerId: ctx.center.id, status: { not: "CANCELLED" }, learner: learnerAccessWhere(ctx.user.id) },
+          include: { allocations: { include: { payment: { select: { reversedAt: true } } } } },
+        }),
   ]);
+
+  const todaySessions = sessions.filter((session) => dayKey(session.startsAt) === today);
+  const upcoming = sessions.filter((session) => session.startsAt >= now).slice(0, 5);
+  const outstanding = feeRows.reduce((total, charge) => {
+    const paid = charge.allocations
+      .filter((allocation) => !allocation.payment.reversedAt)
+      .reduce((sum, allocation) => sum + allocation.amount, 0);
+    return total + Math.max(0, charge.amount - paid);
+  }, 0);
+  const overdue = feeRows.some((charge) => {
+    const paid = charge.allocations
+      .filter((allocation) => !allocation.payment.reversedAt)
+      .reduce((sum, allocation) => sum + allocation.amount, 0);
+    return charge.dueAt !== null && charge.dueAt < now && charge.amount > paid;
+  });
+
   const greeting = new Intl.DateTimeFormat(language === "vi" ? "vi-VN" : "en", {
     weekday: "long",
     timeZone: "Asia/Ho_Chi_Minh",
@@ -133,135 +123,41 @@ export default async function DashboardPage() {
     {
       label: t("Active students"),
       value: learnerCount,
-      hint: t("Your teaching community"),
+      hint: t("Students you can teach"),
       icon: GraduationCap,
       tone: "#eaf4ee",
       color: "#4d8967",
+      href: "/learners",
     },
     {
       label: t("Classes"),
       value: groupCount,
-      hint: t("Small steps, together"),
+      hint: t("Your current classes"),
       icon: UsersRound,
       tone: "#fff5e2",
       color: "#bd8642",
+      href: "/groups",
     },
     {
-      label: t("Sessions ahead"),
-      value: upcomingCount,
-      hint: t("On your calendar"),
+      label: t("Sessions today"),
+      value: todaySessions.length,
+      hint: t("Lessons on your calendar"),
       icon: CalendarCheck2,
       tone: "#eef4f8",
       color: "#5d8198",
+      href: "/timetable",
     },
     {
-      label: t("Open assignments"),
-      value: pendingCount,
-      hint: t("Ready for a little follow-up"),
-      icon: BookOpen,
+      label: t("Outstanding fees"),
+      value: outstanding,
+      money: true,
+      hint: overdue ? t("Some charges are overdue") : t("Across your students"),
+      icon: ReceiptText,
       tone: "#fff0eb",
       color: "#d4775f",
+      href: "/fees",
     },
   ];
-
-  let sessionContent;
-  if (sessions.length > 0) {
-    sessionContent = sessions.map((item) => (
-      <div className="session-row" key={item.id}>
-        <div className="session-time">{time(item.startsAt, language)}</div>
-        <div
-          className="session-divider"
-          style={{ background: item.groupId ? "#e9bd6a" : "#82b393" }}
-        />
-        <div className="session-details">
-          <div className="session-title">{item.title}</div>
-          <div className="session-meta">
-            {item.learner?.name ?? item.group?.name ?? t("Student")} ·{" "}
-            {time(item.startsAt, language)}–{time(item.endsAt, language)}
-          </div>
-        </div>
-        <span className="session-tag">{item.teacher.name.split(" ")[0]}</span>
-      </div>
-    ));
-  } else {
-    sessionContent = (
-      <div className="empty-state" style={{ minHeight: 150 }}>
-        <div className="empty-title">{t("A little breathing room")}</div>
-        <div className="empty-copy">
-          {t(
-            "No upcoming sessions yet. Add one when your next lesson is ready.",
-          )}
-        </div>
-        <Link href="/schedule" className="text-link">
-          {t("Open schedule →")}
-        </Link>
-      </div>
-    );
-  }
-
-  let assignmentContent;
-  if (assignments.length > 0) {
-    assignmentContent = assignments.map((item) => (
-      <div className="task-row" key={item.id}>
-        <div
-          className="task-dot"
-          style={{
-            background: item.dueAt && item.dueAt < now ? "#df7662" : "#e9b553",
-          }}
-        />
-        <div>
-          <div className="task-title">{item.title}</div>
-          <div className="task-meta">
-            {item.learner?.name ?? item.group?.name ?? t("Class assignment")}
-            {item.dueAt
-              ? ` · ${t("Due {date}", { date: shortDate(item.dueAt, language) })}`
-              : ` · ${t("No due date")}`}
-          </div>
-        </div>
-      </div>
-    ));
-  } else {
-    assignmentContent = (
-      <div className="empty-state" style={{ minHeight: 150 }}>
-        <div className="empty-title">{t("All caught up")}</div>
-        <div className="empty-copy">
-          {t("There are no open assignments to follow up on.")}
-        </div>
-      </div>
-    );
-  }
-
-  let progressContent;
-  if (recentProgress.length > 0) {
-    progressContent = recentProgress.map((item) => (
-      <div className="progress-item" key={item.id}>
-        <span className="progress-name">{item.learner.name}</span>
-        <div className="progress-track">
-          <div
-            className="progress-fill"
-            style={{
-              width: `${Math.max(2, Math.min(100, item.score ?? 70))}%`,
-            }}
-          />
-        </div>
-        <span className="progress-number">
-          {item.score === null ? t("New") : `${item.score}%`}
-        </span>
-      </div>
-    ));
-  } else {
-    progressContent = (
-      <div className="empty-state" style={{ minHeight: 130 }}>
-        <div className="empty-title">{t("Progress starts with a note")}</div>
-        <div className="empty-copy">
-          {t("Record a student update to keep their growth visible.")}
-        </div>
-        <Link href="/progress" className="text-link">
-          {t("Add progress →")}
-        </Link>
-      </div>
-    );
-  }
 
   return (
     <main className="page-content">
@@ -274,69 +170,138 @@ export default async function DashboardPage() {
             {t("A good day to make progress, {name}.", { name: firstName })}
           </h1>
           <p className="hero-text">
-            {t(
-              "Your classes, students, and teaching notes are right where you need them.",
-            )}
+            {t("Your classes, students, and teaching notes are right where you need them.")}
           </p>
         </div>
         <div className="hero-date">{shortDate(now, language)}</div>
       </section>
+
       <section className="stats-grid">
-        {stats.map(({ label, value, hint, icon: Icon, tone, color }) => (
-          <article className="stat-card" key={label}>
+        {stats.map(({ label, value, hint, icon: Icon, tone, color, href, money: isMoney }) => (
+          <Link className="stat-card" key={label} href={href}>
             <div className="stat-top">
               <span className="stat-label">{label}</span>
               <div className="stat-icon" style={{ color, background: tone }}>
                 <Icon size={16} />
               </div>
             </div>
-            <div className="stat-value">{value}</div>
+            <div className="stat-value">{isMoney ? money(Number(value)) : value}</div>
             <div className="stat-foot">{hint}</div>
-          </article>
+          </Link>
         ))}
       </section>
+
       <div className="dashboard-grid">
         <section className="panel">
           <div className="panel-header">
             <div>
-              <div className="panel-title">{t("Coming up next")}</div>
-              <p className="panel-subtitle">
-                {t("A little look at your teaching day")}
-              </p>
+              <div className="panel-title">{t("Today at the centre")}</div>
+              <p className="panel-subtitle">{t("Every lesson and study session, with its real date and time.")}</p>
             </div>
-            <Link className="text-link" href="/schedule">
-              {t("Full schedule")}{" "}
-              <ArrowUpRight size={12} style={{ verticalAlign: "middle" }} />
+            <Link className="text-link" href="/timetable">
+              {t("Open timetable")} <ArrowUpRight size={12} style={{ verticalAlign: "middle" }} />
             </Link>
           </div>
-          <div className="session-list">{sessionContent}</div>
+          <div className="session-list">
+            {todaySessions.length > 0 ? todaySessions.map((session) => (
+              <Link className="session-row" href={`/sessions/${session.id}`} key={session.id}>
+                <div className="session-time">{time(session.startsAt, language)}</div>
+                <div className="session-divider" style={{ background: session.groupId ? "#e9bd6a" : "#82b393" }} />
+                <div className="session-details">
+                  <div className="session-title">{session.title}</div>
+                  <div className="session-meta">
+                    {session.group?.name ?? t("Study session")} · {time(session.startsAt, language)}–{time(session.endsAt, language)}
+                    {session.covers.length ? ` · ${t("Cover: {name}", { name: session.covers[0].teacher.name })}` : ""}
+                  </div>
+                  <div className="agenda-students">
+                    {session.participants.map((participant) => participant.learner.name).join(", ") || t("No students selected")}
+                  </div>
+                </div>
+                <span className="session-tag">{session.teacher.name.split(" ")[0]}</span>
+              </Link>
+            )) : (
+              <div className="empty-state" style={{ minHeight: 150 }}>
+                <div className="empty-title">{t("Nothing scheduled today")}</div>
+                <div className="empty-copy">{t("Create a one-off study session or add a weekly class pattern.")}</div>
+                <Link href="/timetable" className="text-link">{t("Open timetable →")}</Link>
+              </div>
+            )}
+          </div>
         </section>
+
         <section className="panel">
           <div className="panel-header">
             <div>
-              <div className="panel-title">{t("Gentle reminders")}</div>
-              <p className="panel-subtitle">
-                {t("A few things to keep on your radar")}
-              </p>
+              <div className="panel-title">{t("Homework to follow up")}</div>
+              <p className="panel-subtitle">{t("Completion is tracked per student.")}</p>
             </div>
-            <Link className="text-link" href="/assignments">
-              {t("See all")}
-            </Link>
+            <Link className="text-link" href="/assignments">{t("See all")}</Link>
           </div>
-          <div className="task-list">{assignmentContent}</div>
+          <div className="task-list">
+            {openHomework.length > 0 ? openHomework.map((target) => (
+              <Link className="task-row" href={`/learners/${target.learner.id}`} key={target.id}>
+                <div
+                  className="task-dot"
+                  style={{
+                    background:
+                      target.assignment.dueAt && target.assignment.dueAt < now ? "#df7662" : "#e9b553",
+                  }}
+                />
+                <div>
+                  <div className="task-title">{target.assignment.title}</div>
+                  <div className="task-meta">
+                    {target.learner.name}
+                    {target.assignment.dueAt
+                      ? ` · ${t("Due {date}", { date: shortDate(target.assignment.dueAt, language) })}`
+                      : ` · ${t("No due date")}`}
+                  </div>
+                </div>
+              </Link>
+            )) : (
+              <div className="empty-state" style={{ minHeight: 150 }}>
+                <div className="empty-title">{t("All caught up")}</div>
+                <div className="empty-copy">{t("There is no open homework to follow up on.")}</div>
+              </div>
+            )}
+          </div>
         </section>
       </div>
-      <section className="panel progress-card">
-        <div className="panel-header" style={{ padding: 0 }}>
+
+      <section className="panel">
+        <div className="panel-header">
           <div>
-            <div className="panel-title">{t("Recent student progress")}</div>
-            <p className="panel-subtitle">{t("Small wins add up")}</p>
+            <div className="panel-title">{t("Coming up next")}</div>
+            <p className="panel-subtitle">{t("The next lessons in your workspace.")}</p>
           </div>
-          <Link className="text-link" href="/progress">
-            {t("View progress →")}
-          </Link>
+          <Link className="text-link" href="/timetable">{t("Full timetable →")}</Link>
         </div>
-        {progressContent}
+        <div className="agenda-list">
+          {upcoming.length > 0 ? upcoming.map((session) => (
+            <Link className="agenda-row" href={`/sessions/${session.id}`} key={session.id}>
+              <div className="agenda-time">
+                <strong>{time(session.startsAt, language)}</strong>
+                <span>{shortDate(session.startsAt, language)}</span>
+              </div>
+              <div className={`agenda-stripe ${session.groupId ? "class" : "study"}`} />
+              <div className="agenda-copy">
+                <div className="agenda-title">{session.title}</div>
+                <div className="agenda-meta">
+                  {session.group?.name ?? t("Study session")} · {session.teacher.name}
+                </div>
+                <div className="agenda-students">
+                  {session.participants.map((participant) => participant.learner.name).join(", ") || t("No students selected")}
+                </div>
+              </div>
+              <span className="badge muted">{t(session.status.toLowerCase())}</span>
+            </Link>
+          )) : (
+            <div className="empty-state">
+              <div className="empty-icon"><BookOpenCheck size={19} /></div>
+              <div className="empty-title">{t("A little breathing room")}</div>
+              <div className="empty-copy">{t("No upcoming sessions yet. Add one when your next lesson is ready.")}</div>
+            </div>
+          )}
+        </div>
       </section>
     </main>
   );

@@ -20,7 +20,7 @@ export async function GET() {
 export async function POST(request: Request) {
   try {
     const ctx = await requireWorkspace();
-    assertCanManage(ctx);
+    await assertCanManage(ctx);
     const parsed = invitationSchema.safeParse(await readJson(request));
     if (!parsed.success)
       return NextResponse.json(
@@ -50,15 +50,15 @@ export async function POST(request: Request) {
       },
     });
     const url = `${process.env.APP_URL ?? "http://localhost:3000"}/invite/${token}`;
+    let emailSent = true;
     try {
       await sendEmail(
         email,
         `Join ${ctx.center.name} on Classman`,
         `${ctx.user.name} invited you to ${ctx.center.name}. Accept your invitation: ${url}`,
       );
-    } catch (error) {
-      await db.invitation.delete({ where: { id: invitation.id } });
-      throw error;
+    } catch {
+      emailSent = false;
     }
     return NextResponse.json(
       {
@@ -67,6 +67,8 @@ export async function POST(request: Request) {
           email,
           role: invitation.role,
           expiresAt: invitation.expiresAt,
+          inviteUrl: url,
+          emailSent,
         },
       },
       { status: 201 },

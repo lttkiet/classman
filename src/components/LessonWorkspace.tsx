@@ -1,0 +1,305 @@
+"use client";
+
+import Link from "next/link";
+import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import {
+  ArrowLeft, BookOpen, Check, ClipboardList, Clock3, FileText, MapPin, MessageSquare,
+  Plus, Send, UserCheck, X,
+} from "lucide-react";
+import { useLanguage } from "@/components/LanguageProvider";
+
+type Attendance = "NOT_MARKED" | "PRESENT" | "LATE" | "ABSENT_WITH_NOTICE" | "ABSENT_WITHOUT_NOTICE" | "CENTRE_CANCELLED" | "EXCUSED" | "ABSENT";
+type Participant = {
+  id: string; learnerId: string; attendance: Attendance; noticeGiven: boolean; feeEffect: string | null; feeDelta: number;
+  learner: { id: string; name: string; level: string | null };
+};
+type SessionDetail = {
+  id: string; title: string; startsAt: string; endsAt: string; status: string; location: string | null; completedAt: string | null;
+  cancelledReason: string | null; canEdit: boolean; isManager: boolean;
+  group: { id: string; name: string; subject: string | null } | null;
+  teacher: { id: string; name: string };
+  covers: { id: string; teacherId: string; teacher: { id: string; name: string } }[];
+  participants: Participant[];
+  materials: { id: string; title: string; url: string | null; createdAt: string }[];
+  notes: { id: string; title: string; content: string; visibility: string; learner: { id: string; name: string }; teacher: { name: string } }[];
+  progress: { id: string; subject: string; metric: string | null; score: number | null; note: string | null; visibility: string; learner: { id: string; name: string }; teacher: { name: string } }[];
+  assignments: { id: string; status: string; completedAt: string | null; learner: { id: string; name: string }; assignment: { id: string; title: string; dueAt: string | null; description: string | null } }[];
+  credits: { id: string; learnerId: string; kind: string; remaining: number; expiresAt: string | null }[];
+  enrolments: { id: string; learnerId: string; groupId: string | null; tuitionPlan: { type: string; credits: number | null; expiresAt: string | null } | null }[];
+};
+
+const statuses: { value: Attendance; label: string; short: string }[] = [
+  { value: "PRESENT", label: "Present", short: "P" },
+  { value: "LATE", label: "Late", short: "L" },
+  { value: "ABSENT_WITH_NOTICE", label: "Absent with notice", short: "AN" },
+  { value: "ABSENT_WITHOUT_NOTICE", label: "Absent without notice", short: "A" },
+];
+
+const dt = (value: string) => new Intl.DateTimeFormat("en", { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "Asia/Ho_Chi_Minh" }).format(new Date(value));
+
+export function LessonWorkspace({ sessionId }: { sessionId: string }) {
+  const { t } = useLanguage();
+  const [session, setSession] = useState<SessionDetail | null>(null);
+  const [draft, setDraft] = useState<Record<string, { attendance: Attendance; noticeGiven: boolean; overrideEffect: "" | "CONSUME" | "PRESERVE" | "NONE"; overrideReason: string }>>({});
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [dirty, setDirty] = useState(false);
+  const [centreCancelled, setCentreCancelled] = useState(false);
+  const [tab, setTab] = useState<"materials" | "homework" | "notes" | "progress">("materials");
+  const [teachers, setTeachers] = useState<{ id: string; name: string }[]>([]);
+  const [coverId, setCoverId] = useState("");
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [response, teamResponse] = await Promise.all([fetch(`/api/v1/sessions/${sessionId}`, { cache: "no-store" }), fetch("/api/v1/team", { cache: "no-store" })]);
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error ?? "Could not load this lesson.");
+      const data = result.data as SessionDetail;
+      setSession(data);
+      setDraft(Object.fromEntries(data.participants.map((participant) => [participant.learnerId, {
+        attendance: participant.attendance,
+        noticeGiven: participant.noticeGiven,
+        overrideEffect: "",
+        overrideReason: "",
+      }])));
+      if (teamResponse.ok) {
+        const team = await teamResponse.json();
+        setTeachers(team.data.map((member: { user: { id: string; name: string } }) => member.user));
+      }
+      setError("");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not load this lesson.");
+    } finally { setLoading(false); }
+  }, [sessionId]);
+
+  useEffect(() => { void Promise.resolve().then(load); }, [load]);
+
+  useEffect(() => {
+    const guard = (event: BeforeUnloadEvent) => { if (!dirty) return; event.preventDefault(); };
+    window.addEventListener("beforeunload", guard);
+    return () => window.removeEventListener("beforeunload", guard);
+  }, [dirty]);
+
+  const creditsByLearner = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const credit of session?.credits ?? []) if (credit.kind === "LESSON") map[credit.learnerId] = (map[credit.learnerId] ?? 0) + credit.remaining;
+    return map;
+  }, [session]);
+
+  function packageFor(learnerId: string) {
+    if (!session) return null;
+    const enrolment = session.enrolments.find((item) => item.learnerId === learnerId && (!session.group || item.groupId === session.group.id)) ?? session.enrolments.find((item) => item.learnerId === learnerId);
+    return enrolment?.tuitionPlan?.type === "PACKAGE" ? enrolment.tuitionPlan : null;
+  }
+
+  function preview(learnerId: string) {
+    const choice = draft[learnerId];
+    if (!choice) return "";
+    if (centreCancelled || choice.attendance === "CENTRE_CANCELLED") return t("Centre cancelled — lesson credit preserved");
+    const pack = packageFor(learnerId);
+    if (!pack) return t("No prepaid package — no lesson credit change");
+    if (choice.attendance === "ABSENT_WITH_NOTICE" || choice.attendance === "EXCUSED") return t("Absent with notice — lesson credit preserved");
+    if (choice.attendance === "PRESENT" || choice.attendance === "LATE" || choice.attendance === "ABSENT_WITHOUT_NOTICE" || choice.attendance === "ABSENT") {
+      const remaining = creditsByLearner[learnerId] ?? 0;
+      if (choice.overrideEffect === "PRESERVE") return t("Override — lesson credit preserved");
+      if (choice.overrideEffect === "CONSUME") return t("Override — one lesson credit used");
+      return remaining > 0 ? t("One lesson credit used · {count} remaining", { count: remaining }) : t("No lesson credits remaining");
+    }
+    return t("Not marked yet");
+  }
+
+  function setChoice(learnerId: string, attendance: Attendance) {
+    setDraft((current) => ({ ...current, [learnerId]: { ...current[learnerId], attendance, noticeGiven: attendance === "ABSENT_WITH_NOTICE" } }));
+    setDirty(true);
+  }
+
+  async function saveAttendance() {
+    if (!session) return;
+    setBusy(true); setError(""); setNotice("");
+    try {
+      const response = await fetch(`/api/v1/sessions/${sessionId}/attendance`, {
+        method: "PUT", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          centreCancelled,
+          entries: session.participants.map((participant) => ({
+            learnerId: participant.learnerId,
+            attendance: draft[participant.learnerId]?.attendance ?? "NOT_MARKED",
+            noticeGiven: draft[participant.learnerId]?.noticeGiven ?? false,
+            overrideEffect: draft[participant.learnerId]?.overrideEffect || null,
+            overrideReason: draft[participant.learnerId]?.overrideReason || null,
+          })),
+        }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error ?? "Could not save attendance.");
+      setNotice(t("Attendance saved.")); setDirty(false); await load();
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not save attendance."); }
+    finally { setBusy(false); }
+  }
+
+  async function complete() {
+    setBusy(true); setError("");
+    try {
+      const response = await fetch(`/api/v1/sessions/${sessionId}/complete`, { method: "POST" });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error ?? "Could not complete this session.");
+      setNotice(t("Session completed.")); await load();
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not complete this session."); }
+    finally { setBusy(false); }
+  }
+
+  async function addMaterial(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const title = String(form.get("title") ?? "").trim();
+    const url = String(form.get("url") ?? "").trim();
+    if (!title) return;
+    const response = await fetch("/api/v1/materials", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title, url: url || null, sessionId }),
+    });
+    const result = await response.json();
+    if (!response.ok) { setError(result.error ?? "Could not add material."); return; }
+    (event.target as HTMLFormElement).reset(); await load();
+  }
+
+  async function addNote(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const response = await fetch("/api/v1/notes", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ learnerId: form.get("learnerId"), sessionId, title: form.get("title"), content: form.get("content"), visibility: form.get("shared") ? "SHARED" : "PRIVATE" }),
+    });
+    const result = await response.json();
+    if (!response.ok) { setError(result.error ?? "Could not add note."); return; }
+    (event.target as HTMLFormElement).reset(); await load();
+  }
+
+  async function addProgress(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const score = String(form.get("score") ?? "").trim();
+    const response = await fetch("/api/v1/progress", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        learnerId: form.get("learnerId"), sessionId, subject: form.get("subject"),
+        metric: form.get("metric") || null, score: score ? Number(score) : null,
+        note: form.get("note") || null, visibility: form.get("shared") ? "SHARED" : "PRIVATE",
+      }),
+    });
+    const result = await response.json();
+    if (!response.ok) { setError(result.error ?? "Could not record progress."); return; }
+    (event.target as HTMLFormElement).reset(); await load();
+  }
+
+  async function addHomework(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const response = await fetch("/api/v1/assignments", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: form.get("title"), description: form.get("description") || null,
+        dueAt: form.get("dueAt") ? new Date(`${String(form.get("dueAt"))}:00+07:00`).toISOString() : null,
+        learnerIds: session?.participants.map((participant) => participant.learnerId) ?? [],
+      }),
+    });
+    const result = await response.json();
+    if (!response.ok) { setError(result.error ?? "Could not add homework."); return; }
+    (event.target as HTMLFormElement).reset(); await load();
+  }
+
+  async function toggleHomework(targetId: string, current: string) {
+    const next = current === "COMPLETED" ? "ASSIGNED" : "COMPLETED";
+    const response = await fetch(`/api/v1/assignments/${targetId}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ status: next }) });
+    if (response.ok) await load();
+  }
+
+  async function assignCover(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!coverId) return;
+    const response = await fetch(`/api/v1/sessions/${sessionId}/cover`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ teacherId: coverId }) });
+    const result = await response.json();
+    if (!response.ok) setError(result.error ?? "Could not assign cover."); else { setCoverId(""); await load(); }
+  }
+
+  if (loading) return <main className="page-content"><div className="panel empty-state"><div className="empty-title">{t("Opening the lesson workspace…")}</div></div></main>;
+  if (!session) return <main className="page-content"><div className="auth-error">{t(error || "Lesson not found.")}</div><Link href="/timetable" className="text-link">{t("Back to timetable")}</Link></main>;
+
+  return <main className="page-content lesson-workspace">
+    <div className="lesson-header">
+      <div>
+        <Link href="/timetable" className="text-link lesson-back"><ArrowLeft size={13} /> {t("Timetable")}</Link>
+        <div className="eyebrow">{session.group?.subject ?? t("Study session")} · {session.group?.name ?? t("Cross-class session")}</div>
+        <h1>{session.title}</h1>
+        <div className="lesson-meta"><span><Clock3 size={13} /> {dt(session.startsAt)}–{new Intl.DateTimeFormat("en", { hour: "numeric", minute: "2-digit", timeZone: "Asia/Ho_Chi_Minh" }).format(new Date(session.endsAt))}</span>{session.location && <span><MapPin size={13} />{session.location}</span>}<span><UserCheck size={13} />{session.teacher.name}</span><span className={`badge ${session.status === "CANCELLED" ? "warn" : session.status === "COMPLETED" ? "" : "muted"}`}>{t(session.status.toLowerCase())}</span></div>
+      </div>
+      <div className="lesson-actions">
+        <Link href={`/messages?session=${session.id}`} className="button-secondary"><MessageSquare size={14} /> {t("Parent update")}</Link>
+        {session.canEdit && session.status !== "COMPLETED" && <button className="button-secondary" onClick={() => void complete()} disabled={busy}><Check size={14} /> {t("Complete session")}</button>}
+      </div>
+    </div>
+    {error && <div className="auth-error" role="alert">{t(error)}<button className="button-quiet" onClick={() => setError("")}><X size={13} /></button></div>}
+    {notice && <div className="transfer-notice" role="status"><Check size={14} />{t(notice)}</div>}
+    {session.cancelledReason && <div className="transfer-notice" role="status">{t("Cancelled: {reason}", { reason: session.cancelledReason })}</div>}
+
+    <div className="lesson-grid">
+      <section className="panel">
+        <div className="panel-header"><div><div className="panel-title">{t("Roster and attendance")}</div><p className="panel-subtitle">{t("Attendance is saved per student. The fee effect is shown before saving.")}</p></div><label className="centre-cancel"><input type="checkbox" checked={centreCancelled} onChange={(event) => { setCentreCancelled(event.target.checked); setDirty(true); }} />{t("Centre cancelled")}</label></div>
+        <div className="attendance-list">
+          {session.participants.length === 0 && <div className="empty-state"><div className="empty-title">{t("No students in this session yet")}</div><div className="empty-copy">{t("Edit the session roster from the timetable.")}</div></div>}
+          {session.participants.map((participant) => {
+            const choice = draft[participant.learnerId];
+            return <article className={`attendance-card ${choice?.attendance && choice.attendance !== "NOT_MARKED" ? "marked" : ""}`} key={participant.id}>
+              <div className="attendance-person"><div className="person-avatar">{participant.learner.name.split(" ").map((part) => part[0]).join("").slice(0, 2)}</div><div><strong>{participant.learner.name}</strong><span>{participant.feeEffect ?? t("Not marked yet")}</span></div></div>
+              <div className="attendance-buttons" role="group" aria-label={t("Attendance for {name}", { name: participant.learner.name })}>
+                {statuses.map((status) => <button key={status.value} type="button" className={choice?.attendance === status.value ? "active" : ""} aria-pressed={choice?.attendance === status.value} onClick={() => setChoice(participant.learnerId, status.value)}><b>{status.short}</b><span>{t(status.label)}</span></button>)}
+              </div>
+              <div className="attendance-preview">{preview(participant.learnerId)}{(creditsByLearner[participant.learnerId] ?? 0) > 0 && packageFor(participant.learnerId) ? ` · ${t("{count} credits", { count: creditsByLearner[participant.learnerId] })}` : ""}</div>
+            </article>;
+          })}
+        </div>
+        <div className="attendance-save">
+          <span className="field-hint">{session.isManager ? t("Managers can override any fee effect.") : t("Only the fee controller can override a fee effect.")}</span>
+          <button className="button-primary" disabled={busy || !session.canEdit} onClick={() => void saveAttendance()}>{busy ? t("Saving…") : t("Save attendance")}</button>
+        </div>
+      </section>
+
+      <div className="lesson-side">
+        <section className="panel">
+          <div className="panel-header"><div><div className="panel-title">{t("Substitute cover")}</div><p className="panel-subtitle">{t("Cover applies to this session only.")}</p></div></div>
+          <div className="cover-list">{session.covers.map((cover) => <div className="cover-row" key={cover.id}><span>{cover.teacher.name}</span><span className="badge">{t("Substitute")}</span></div>)}{!session.covers.length && <p className="panel-subtitle" style={{ padding: "0 18px 12px" }}>{t("No substitute assigned.")}</p>}</div>
+          {session.canEdit && <form className="cover-form" onSubmit={(event) => void assignCover(event)}><select aria-label={t("Choose substitute")} value={coverId} onChange={(event) => setCoverId(event.target.value)}><option value="">{t("Assign a substitute…")}</option>{teachers.filter((teacher) => teacher.id !== session.teacher.id).map((teacher) => <option key={teacher.id} value={teacher.id}>{teacher.name}</option>)}</select><button className="button-secondary" disabled={!coverId}><Plus size={13} />{t("Assign")}</button></form>}
+        </section>
+
+        <section className="panel lesson-records">
+          <div className="segmented-control" role="tablist" aria-label={t("Lesson records")}>
+            {(["materials", "homework", "notes", "progress"] as const).map((value) => <button key={value} role="tab" aria-selected={tab === value} onClick={() => setTab(value)}>{t(value === "materials" ? "Materials" : value === "homework" ? "Homework" : value === "notes" ? "Notes" : "Progress")}</button>)}
+          </div>
+          {tab === "materials" && <div className="record-panel">
+            <form className="inline-form" onSubmit={(event) => void addMaterial(event)}><input name="title" placeholder={t("Material title")} required /><input name="url" type="url" placeholder={t("Link (optional)")} /><button className="button-secondary" disabled={!session.canEdit}><Plus size={13} />{t("Add")}</button></form>
+            {session.materials.map((material) => <div className="record-line" key={material.id}><FileText size={14} /><div><strong>{material.title}</strong>{material.url && <a href={material.url} target="_blank" rel="noreferrer">{material.url}</a>}</div></div>)}
+            {!session.materials.length && <p className="empty-copy">{t("No materials attached to this session yet.")}</p>}
+          </div>}
+          {tab === "homework" && <div className="record-panel">
+            <form className="inline-form" onSubmit={(event) => void addHomework(event)}><input name="title" placeholder={t("Homework title")} required /><input name="dueAt" type="datetime-local" /><textarea name="description" placeholder={t("Instructions")} /><button className="button-secondary" disabled={!session.canEdit}><Plus size={13} />{t("Assign to roster")}</button></form>
+            {session.assignments.map((target) => <div className="record-line" key={target.id}><ClipboardList size={14} /><div><strong>{target.assignment.title}</strong><span>{target.learner.name} · {target.assignment.dueAt ? dt(target.assignment.dueAt) : t("No due date")}</span></div><button className={`badge ${target.status === "COMPLETED" ? "" : "warn"}`} onClick={() => void toggleHomework(target.id, target.status)}>{t(target.status === "COMPLETED" ? "Completed" : "Mark complete")}</button></div>)}
+            {!session.assignments.length && <p className="empty-copy">{t("No homework for this roster yet.")}</p>}
+          </div>}
+          {tab === "notes" && <div className="record-panel">
+            <form className="inline-form" onSubmit={(event) => void addNote(event)}><select name="learnerId" required>{session.participants.map((participant) => <option key={participant.learnerId} value={participant.learnerId}>{participant.learner.name}</option>)}</select><input name="title" placeholder={t("Note title")} required /><textarea name="content" placeholder={t("What happened, and what comes next?")} required /><label className="check-line"><input name="shared" type="checkbox" />{t("Share a summary with teachers of this student")}</label><button className="button-secondary" disabled={!session.canEdit}><Plus size={13} />{t("Add note")}</button></form>
+            {session.notes.map((note) => <div className="record-line" key={note.id}><BookOpen size={14} /><div><strong>{note.title} · {note.learner.name}</strong><span>{note.content}</span><small>{note.teacher.name} · {t(note.visibility === "SHARED" ? "Shared summary" : "Private note")}</small></div></div>)}
+            {!session.notes.length && <p className="empty-copy">{t("No notes recorded in this session yet.")}</p>}
+          </div>}
+          {tab === "progress" && <div className="record-panel">
+            <form className="inline-form" onSubmit={(event) => void addProgress(event)}><select name="learnerId" required>{session.participants.map((participant) => <option key={participant.learnerId} value={participant.learnerId}>{participant.learner.name}</option>)}</select><input name="subject" placeholder={t("Subject")} required /><input name="metric" placeholder={t("Skill or focus")} /><input name="score" type="number" min="0" max="100" placeholder={t("Score (optional)")} /><textarea name="note" placeholder={t("Observation")} /><label className="check-line"><input name="shared" type="checkbox" />{t("Share this progress summary")}</label><button className="button-secondary" disabled={!session.canEdit}><Plus size={13} />{t("Record progress")}</button></form>
+            {session.progress.map((item) => <div className="record-line" key={item.id}><Send size={14} /><div><strong>{item.learner.name} · {item.subject}</strong><span>{item.metric ?? t("General progress")} · {item.score === null ? t("No score recorded") : `${item.score}%`}</span>{item.note && <small>{item.note}</small>}</div></div>)}
+            {!session.progress.length && <p className="empty-copy">{t("No progress recorded in this session yet.")}</p>}
+          </div>}
+        </section>
+      </div>
+    </div>
+  </main>;
+}

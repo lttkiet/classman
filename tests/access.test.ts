@@ -13,16 +13,17 @@ test("owners and managers can manage center resources", () => {
   }
 });
 
-test("teachers can work only on assigned teaching workflows", () => {
+test("teachers can work only on their own teaching workflows", () => {
   assert.equal(canCreateResource("TEACHER", "sessions"), true);
   assert.equal(canCreateResource("TEACHER", "notes"), true);
   assert.equal(canCreateResource("TEACHER", "progress"), true);
-  assert.equal(canCreateResource("TEACHER", "learners"), false);
+  assert.equal(canCreateResource("TEACHER", "learners"), true);
+  assert.equal(canCreateResource("TEACHER", "groups"), true);
+  assert.equal(canCreateResource("TEACHER", "assignments"), true);
   assert.equal(canCreateResource("TEACHER", "grades"), false);
-  assert.equal(canCreateResource("TEACHER", "assignments"), false);
   assert.equal(canUpdateResource("TEACHER", "assignments"), true);
   assert.equal(canUpdateResource("TEACHER", "sessions"), true);
-  assert.equal(canDeleteResource("TEACHER"), false);
+  assert.equal(canDeleteResource("TEACHER"), true);
   assert.equal(canSeeAllCenterRecords("TEACHER"), false);
 });
 

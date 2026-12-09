@@ -8,10 +8,11 @@ test("validates learner records and rejects incomplete names", () => {
   assert.equal(resourceSchemas.learners.safeParse({ name: "A" }).success, false);
 });
 
-test("grades contain classes and every class selects a grade", () => {
+test("grades contain classes and class labels use subject plus optional grade", () => {
   assert.equal(resourceSchemas.grades.safeParse({ name: "Grade 6" }).success, true);
   assert.equal(resourceSchemas.grades.safeParse({ name: "" }).success, false);
-  assert.equal(resourceSchemas.groups.safeParse({ name: "6A", gradeId: "grade-6" }).success, true);
+  assert.equal(resourceSchemas.groups.safeParse({ name: "6A", subject: "Math", gradeId: "grade-6" }).success, true);
+  assert.equal(resourceSchemas.groups.safeParse({ name: "6A", subject: "Math" }).success, true);
   assert.equal(resourceSchemas.groups.safeParse({ name: "6A" }).success, false);
 });
 

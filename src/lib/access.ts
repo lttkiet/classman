@@ -3,18 +3,28 @@ import type { ResourceName } from "@/lib/validation";
 
 const managerRoles: CenterRole[] = ["OWNER", "MANAGER"];
 
+export function isManager(role: CenterRole) {
+  return managerRoles.includes(role);
+}
+
 export function canCreateResource(role: CenterRole, resource: ResourceName) {
-  return managerRoles.includes(role) || ["sessions", "notes", "progress"].includes(resource);
+  if (isManager(role)) return true;
+  return ["sessions", "notes", "progress", "learners", "groups", "assignments", "lessons"].includes(resource);
 }
 
 export function canUpdateResource(role: CenterRole, resource: ResourceName) {
-  return managerRoles.includes(role) || ["sessions", "notes", "assignments", "progress"].includes(resource);
+  if (isManager(role)) return true;
+  return resource !== "grades";
 }
 
 export function canDeleteResource(role: CenterRole) {
-  return managerRoles.includes(role);
+  return isManager(role) || role === "TEACHER";
 }
 
 export function canSeeAllCenterRecords(role: CenterRole) {
-  return managerRoles.includes(role);
+  return isManager(role);
+}
+
+export function canManageClass(role: CenterRole, userId: string, mainTeacherId: string | null | undefined) {
+  return isManager(role) || mainTeacherId === userId;
 }

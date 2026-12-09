@@ -19,7 +19,9 @@ function fixture(member = true) {
       findUnique: async () => membership,
       delete: async () => { membership = null; },
       create: async ({ data }: { data: object }) => { membership = data; return data; },
+      count: async () => 2,
     },
+    auditEvent: { create: async ({ data }: { data: object }) => data },
     invitation: {
       findFirst: async ({ where }: { where: { tokenHash: string } }) => invitations.find((item) => item.tokenHash === where.tokenHash && !item.acceptedAt) ?? null,
       deleteMany: async ({ where }: { where: { centerId: string; email: { equals: string; mode: string }; acceptedAt: null } }) => {

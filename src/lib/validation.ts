@@ -2,6 +2,17 @@ import { z } from "zod";
 
 const optionalText = z.string().trim().max(2000).optional().nullable();
 
+export const attendanceValues = [
+  "NOT_MARKED",
+  "PRESENT",
+  "LATE",
+  "ABSENT",
+  "EXCUSED",
+  "ABSENT_WITH_NOTICE",
+  "ABSENT_WITHOUT_NOTICE",
+  "CENTRE_CANCELLED",
+] as const;
+
 export const resourceSchemas = {
   grades: z.object({
     name: z.string().trim().min(1).max(80),
@@ -20,7 +31,9 @@ export const resourceSchemas = {
   }),
   groups: z.object({
     name: z.string().trim().min(2).max(120),
-    gradeId: z.string().min(1),
+    subject: z.string().trim().min(1).max(100),
+    gradeId: z.string().optional().nullable(),
+    mainTeacherId: z.string().optional().nullable(),
     level: z.string().trim().max(80).nullish(),
     description: optionalText,
     status: z.enum(["ACTIVE", "ARCHIVED"]).optional(),
@@ -29,10 +42,11 @@ export const resourceSchemas = {
     title: z.string().trim().min(2).max(160),
     learnerId: z.string().min(1).optional().nullable(),
     groupId: z.string().min(1).optional().nullable(),
+    learnerIds: z.array(z.string().min(1)).max(100).optional(),
     startsAt: z.iso.datetime(),
     endsAt: z.iso.datetime(),
     status: z.enum(["SCHEDULED", "COMPLETED", "CANCELLED"]).optional(),
-    attendance: z.enum(["NOT_MARKED", "PRESENT", "ABSENT", "LATE", "EXCUSED"]).optional(),
+    attendance: z.enum(attendanceValues).optional(),
     location: z.string().trim().max(160).nullish(),
     teacherId: z.string().min(1).optional().nullable(),
   }),
@@ -49,10 +63,12 @@ export const resourceSchemas = {
     sessionId: z.string().optional().nullable(),
     title: z.string().trim().min(2).max(160),
     content: z.string().trim().min(2).max(10000),
+    visibility: z.enum(["PRIVATE", "SHARED"]).optional(),
   }),
   assignments: z.object({
     learnerId: z.string().min(1).optional().nullable(),
     groupId: z.string().min(1).optional().nullable(),
+    learnerIds: z.array(z.string().min(1)).max(100).optional(),
     title: z.string().trim().min(2).max(160),
     description: optionalText,
     dueAt: z.iso.datetime().optional().nullable(),
@@ -61,17 +77,26 @@ export const resourceSchemas = {
   }),
   progress: z.object({
     learnerId: z.string().min(1),
+    sessionId: z.string().optional().nullable(),
     subject: z.string().trim().min(2).max(100),
     metric: z.string().trim().max(120).nullish(),
     score: z.number().min(0).max(100).optional().nullable(),
     note: optionalText,
+    visibility: z.enum(["PRIVATE", "SHARED"]).optional(),
     recordedAt: z.iso.datetime().optional(),
   }),
 } as const;
 
 export type ResourceName = keyof typeof resourceSchemas;
 
-export const centerSchema = z.object({ name: z.string().trim().min(2).max(120) });
+export const centerSchema = z.object({
+  name: z.string().trim().min(2).max(120),
+  mode: z.enum(["SOLO", "TEAM", "MANAGED"]).optional(),
+  timezone: z.string().trim().max(80).optional(),
+  currency: z.string().trim().length(3).optional(),
+  locale: z.enum(["en", "vi"]).optional(),
+});
+
 export const invitationSchema = z.object({
   email: z.email(),
   role: z.enum(["MANAGER", "TEACHER"]).default("TEACHER"),
@@ -93,4 +118,107 @@ export const libraryDocumentSchema = z.object({
   return Boolean(input.groupId) && !input.gradeId;
 }, {
   message: "Choose a matching grade or class for this document.",
+});
+
+export const enrolmentSchema = z.object({
+  learnerId: z.string().min(1),
+  groupId: z.string().optional().nullable(),
+  teacherId: z.string().optional().nullable(),
+  subject: z.string().trim().max(100).optional().nullable(),
+  level: z.string().trim().max(80).optional().nullable(),
+  startDate: z.iso.datetime().optional(),
+  endDate: z.iso.datetime().optional().nullable(),
+  tuitionType: z.enum(["FIXED_PERIOD", "PACKAGE"]).optional(),
+  amount: z.number().int().min(0).optional(),
+  periodType: z.enum(["MONTH", "TERM"]).optional(),
+  credits: z.number().int().min(0).optional(),
+  expiresAt: z.iso.datetime().optional().nullable(),
+  firstChargeMode: z.enum(["FULL", "PRORATED", "CUSTOM"]).optional(),
+  firstChargeAmount: z.number().int().min(1).optional(),
+  firstChargeNote: z.string().trim().max(500).optional().nullable(),
+}).refine((input) => Boolean(input.groupId) || Boolean(input.teacherId), {
+  message: "Choose a class or a teacher for this enrolment.",
+}).refine((input) => !input.tuitionType || Boolean(input.amount), {
+  message: "Enter the tuition amount.",
+});
+
+export const tuitionSetupSchema = z.object({
+  type: z.enum(["FIXED_PERIOD", "PACKAGE"]).optional().nullable(),
+  amount: z.number().int().min(1).optional(),
+  periodType: z.enum(["MONTH", "TERM"]).optional().nullable(),
+  credits: z.number().int().min(0).optional().nullable(),
+  expiresAt: z.iso.datetime().optional().nullable(),
+  firstChargeMode: z.enum(["FULL", "PRORATED", "CUSTOM"]).optional(),
+  firstChargeAmount: z.number().int().min(1).optional(),
+  firstChargeNote: z.string().trim().max(500).optional().nullable(),
+});
+
+export const schedulePatternSchema = z.object({
+  groupId: z.string().min(1),
+  weekdays: z.array(z.number().int().min(1).max(7)).min(1),
+  startTime: z.string().regex(/^\d{2}:\d{2}$/),
+  endTime: z.string().regex(/^\d{2}:\d{2}$/),
+  effectiveFrom: z.iso.datetime(),
+  effectiveTo: z.iso.datetime().optional().nullable(),
+  timezone: z.string().max(80).optional(),
+});
+
+export const parentContactSchema = z.object({
+  learnerId: z.string().min(1),
+  name: z.string().trim().min(1).max(120),
+  relationship: z.string().trim().max(60).optional(),
+  email: z.email().or(z.literal("")).optional().nullable(),
+  phone: z.string().trim().max(40).optional().nullable(),
+  isPrimary: z.boolean().optional(),
+  receivesUpdates: z.boolean().optional(),
+});
+
+export const messageSchema = z.object({
+  type: z.enum(["LEARNING", "ATTENDANCE", "HOMEWORK", "PROGRESS", "FEE", "ANNOUNCEMENT"]),
+  subject: z.string().trim().min(1).max(160),
+  body: z.string().trim().min(1).max(10000),
+  channel: z.enum(["EMAIL", "COPY"]).default("EMAIL"),
+  recipientIds: z.array(z.string().min(1)).min(1),
+  learnerIds: z.array(z.string().min(1)).min(1),
+  send: z.boolean().optional(),
+});
+
+export const materialSchema = z.object({
+  title: z.string().trim().min(1).max(160),
+  url: z.url().optional().nullable(),
+  sessionId: z.string().optional().nullable(),
+  groupId: z.string().optional().nullable(),
+  documentId: z.string().optional().nullable(),
+}).refine((input) => Boolean(input.sessionId || input.groupId || input.documentId), {
+  message: "Choose a class, session, or library document for this material.",
+});
+
+export const chargeSchema = z.object({
+  learnerId: z.string().min(1),
+  enrolmentId: z.string().optional().nullable(),
+  description: z.string().trim().min(1).max(160),
+  amount: z.number().int().min(1),
+  dueAt: z.iso.datetime().optional().nullable(),
+  source: z.string().trim().max(40).optional().nullable(),
+  note: z.string().trim().max(1000).optional().nullable(),
+});
+
+export const paymentSchema = z.object({
+  learnerId: z.string().min(1),
+  amount: z.number().int().min(1),
+  method: z.enum(["CASH", "BANK_TRANSFER", "OTHER"]),
+  reference: z.string().trim().max(120).optional().nullable(),
+  note: z.string().trim().max(1000).optional().nullable(),
+  allocations: z.array(z.object({ chargeId: z.string().min(1), amount: z.number().int().min(1) })).max(50).optional(),
+});
+
+export const participantAttendanceSchema = z.object({
+  learnerId: z.string().min(1),
+  attendance: z.enum(attendanceValues),
+  noticeGiven: z.boolean().optional(),
+  overrideReason: z.string().trim().max(500).optional().nullable(),
+});
+
+export const coverSchema = z.object({
+  teacherId: z.string().min(1),
 });

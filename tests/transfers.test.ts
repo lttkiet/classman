@@ -28,145 +28,143 @@ function createCtx(role: string = "TEACHER", userId: string = "user-1", centerId
   } as import("../src/lib/workspace.ts").WorkspaceContext;
 }
 
-test("createTransfer - only teachers can request", async () => {
+function resetDb() {
+  for (const key of Object.keys(mockDb)) delete mockDb[key];
+  mockDb.$executeRaw = async () => undefined;
+  mockDb.$transaction = async (callback: (tx: unknown) => unknown) => callback(mockDb);
+  mockDb.auditEvent = { create: async () => ({}) };
+}
+
+test("createTransfer - target must be another teacher in the workspace", async () => {
+  resetDb();
   const { createTransfer } = loadTransfers();
-  const ctx = createCtx("MANAGER");
-
-  await assert.rejects(
-    async () => createTransfer(ctx, { learnerId: "l1", targetTeacherId: "t2" }),
-    (err: unknown) => err instanceof MockWorkspaceError && err.message === "Only teachers can request a student transfer." && err.status === 403
-  );
-});
-
-test("createTransfer - student not actively assigned", async () => {
-  const { createTransfer } = loadTransfers();
-  const ctx = createCtx();
-
-  mockDb.learner = { findFirst: async () => null };
-  mockDb.membership = { findFirst: async () => ({ userId: "t2", role: "TEACHER" }) };
-
-  await assert.rejects(
-    async () => createTransfer(ctx, { learnerId: "l1", targetTeacherId: "t2" }),
-    (err: unknown) => err instanceof MockWorkspaceError && err.message === "This student is not actively assigned to you." && err.status === 404
-  );
-});
-
-test("createTransfer - target teacher not found", async () => {
-  const { createTransfer } = loadTransfers();
-  const ctx = createCtx();
-
-  mockDb.learner = { findFirst: async () => ({ id: "l1" }) };
   mockDb.membership = { findFirst: async () => null };
 
   await assert.rejects(
-    async () => createTransfer(ctx, { learnerId: "l1", targetTeacherId: "t2" }),
-    (err: unknown) => err instanceof MockWorkspaceError && err.message === "Choose another teacher from your center." && err.status === 422
+    async () => createTransfer(createCtx(), { scope: "CLASS", groupId: "g1", targetTeacherId: "t2" }),
+    (err: unknown) => err instanceof MockWorkspaceError && err.message === "Choose another teacher from your workspace." && err.status === 422,
   );
 });
 
-test("createTransfer - target teacher is self", async () => {
+test("createTransfer - cannot transfer to yourself", async () => {
+  resetDb();
   const { createTransfer } = loadTransfers();
-  const ctx = createCtx("TEACHER", "user-1");
-
-  mockDb.learner = { findFirst: async () => ({ id: "l1" }) };
   mockDb.membership = { findFirst: async () => ({ userId: "user-1", role: "TEACHER" }) };
 
   await assert.rejects(
-    async () => createTransfer(ctx, { learnerId: "l1", targetTeacherId: "user-1" }),
-    (err: unknown) => err instanceof MockWorkspaceError && err.message === "Choose another teacher from your center." && err.status === 422
+    async () => createTransfer(createCtx(), { scope: "CLASS", groupId: "g1", targetTeacherId: "user-1" }),
+    (err: unknown) => err instanceof MockWorkspaceError && err.message === "Choose another teacher from your workspace." && err.status === 422,
   );
 });
 
-test("createTransfer - student already has pending request", async () => {
+test("createTransfer - class must exist", async () => {
+  resetDb();
   const { createTransfer } = loadTransfers();
-  const ctx = createCtx();
-
-  mockDb.learner = { findFirst: async () => ({ id: "l1" }) };
   mockDb.membership = { findFirst: async () => ({ userId: "t2", role: "TEACHER" }) };
-  mockDb.transferRequest = { findFirst: async () => ({ id: "tr1", status: "PENDING" }) };
+  mockDb.teachingGroup = { findFirst: async () => null };
 
   await assert.rejects(
-    async () => createTransfer(ctx, { learnerId: "l1", targetTeacherId: "t2" }),
-    (err: unknown) => err instanceof MockWorkspaceError && err.message === "This student already has a pending transfer request." && err.status === 409
+    async () => createTransfer(createCtx(), { scope: "CLASS", groupId: "g1", targetTeacherId: "t2" }),
+    (err: unknown) => err instanceof MockWorkspaceError && err.message === "Class not found." && err.status === 404,
   );
 });
 
-test("createTransfer - creates a request", async () => {
+test("createTransfer - only the class main teacher may request a class transfer", async () => {
+  resetDb();
   const { createTransfer } = loadTransfers();
-  const ctx = createCtx();
-
-  mockDb.learner = { findFirst: async () => ({ id: "l1" }) };
   mockDb.membership = { findFirst: async () => ({ userId: "t2", role: "TEACHER" }) };
+  mockDb.teachingGroup = { findFirst: async () => ({ id: "g1", mainTeacherId: "someone-else", status: "ACTIVE" }) };
+
+  await assert.rejects(
+    async () => createTransfer(createCtx(), { scope: "CLASS", groupId: "g1", targetTeacherId: "t2" }),
+    (err: unknown) => err instanceof MockWorkspaceError && err.message === "Only the class main teacher can request this transfer." && err.status === 403,
+  );
+});
+
+test("createTransfer - rejects a second pending request for the same class", async () => {
+  resetDb();
+  const { createTransfer } = loadTransfers();
+  mockDb.membership = { findFirst: async () => ({ userId: "t2", role: "TEACHER" }) };
+  mockDb.teachingGroup = { findFirst: async () => ({ id: "g1", mainTeacherId: "user-1", status: "ACTIVE" }) };
+  mockDb.enrolment = { findFirst: async () => ({ learnerId: "l1" }) };
   mockDb.transferRequest = {
-    findFirst: async () => null,
-    create: async (args: import("@prisma/client").Prisma.TransferRequestCreateArgs) => ({ ...args.data, id: "tr-new", include: args.include })
+    findFirst: async (args: { where: { status?: string } }) => (args.where.status === "PENDING" ? { id: "tr-existing", status: "PENDING" } : null),
   };
 
-  const result = await createTransfer(ctx, { learnerId: "l1", targetTeacherId: "t2", message: "please transfer" });
+  await assert.rejects(
+    async () => createTransfer(createCtx(), { scope: "CLASS", groupId: "g1", targetTeacherId: "t2" }),
+    (err: unknown) => err instanceof MockWorkspaceError && err.message === "This class or enrolment already has a pending transfer." && err.status === 409,
+  );
+});
 
+test("createTransfer - creates a class transfer request", async () => {
+  resetDb();
+  const { createTransfer } = loadTransfers();
+  mockDb.membership = { findFirst: async () => ({ userId: "t2", role: "TEACHER" }) };
+  mockDb.teachingGroup = { findFirst: async () => ({ id: "g1", mainTeacherId: "user-1", status: "ACTIVE" }) };
+  mockDb.enrolment = { findFirst: async () => ({ learnerId: "l1" }) };
+  let created: Record<string, unknown> | null = null;
+  mockDb.transferRequest = {
+    findFirst: async (args: { where: { id?: string } }) => (args.where.id ? created : null),
+    create: async (args: { data: Record<string, unknown> }) => {
+      created = { ...args.data, id: "tr-new" };
+      return created;
+    },
+  };
+
+  const result = await createTransfer(createCtx(), { scope: "CLASS", groupId: "g1", targetTeacherId: "t2", message: "please take this class" });
+
+  assert.ok(result);
+  assert.equal(result.groupId, "g1");
   assert.equal(result.learnerId, "l1");
   assert.equal(result.targetTeacherId, "t2");
   assert.equal(result.requesterId, "user-1");
-  assert.equal(result.message, "please transfer");
+  assert.equal(result.status, "PENDING");
+  assert.equal(result.message, "please take this class");
   assert.equal(result.centerId, "center-1");
-  assert.ok((result as typeof result & { include: { learner: unknown } }).include.learner);
 });
 
-// Add respondToTransfer test cases to have full coverage
-test("respondToTransfer - only teachers involved can respond", async () => {
-  const { respondToTransfer } = loadTransfers();
-  const ctx = createCtx("MANAGER");
+test("createTransfer - enrolment scope requires ownership of the enrolment", async () => {
+  resetDb();
+  const { createTransfer } = loadTransfers();
+  mockDb.membership = { findFirst: async () => ({ userId: "t2", role: "TEACHER" }) };
+  mockDb.enrolment = { findFirst: async () => ({ id: "e1", learnerId: "l1", groupId: null, teacherId: "other", group: null, status: "ACTIVE" }) };
 
   await assert.rejects(
-    async () => respondToTransfer(ctx, "tr1", { action: "accept" }),
-    (err: unknown) => err instanceof MockWorkspaceError && err.message === "Only the teachers involved can respond to a transfer." && err.status === 403
+    async () => createTransfer(createCtx(), { scope: "ENROLMENT", enrolmentId: "e1", targetTeacherId: "t2" }),
+    (err: unknown) => err instanceof MockWorkspaceError && err.message === "You do not manage this enrolment." && err.status === 403,
+  );
+});
+
+test("respondToTransfer - only the receiving teacher can accept", async () => {
+  resetDb();
+  const { respondToTransfer } = loadTransfers();
+  mockDb.transferRequest = { findFirst: async () => ({ id: "tr1", status: "PENDING", requesterId: "t1", targetTeacherId: "t2" }) };
+
+  await assert.rejects(
+    async () => respondToTransfer(createCtx("TEACHER", "user-1"), "tr1", { action: "accept" }),
+    (err: unknown) => err instanceof MockWorkspaceError && err.message === "Only the receiving teacher can respond to this request." && err.status === 403,
+  );
+});
+
+test("respondToTransfer - only the requester can cancel", async () => {
+  resetDb();
+  const { respondToTransfer } = loadTransfers();
+  mockDb.transferRequest = { findFirst: async () => ({ id: "tr1", status: "PENDING", requesterId: "t2", targetTeacherId: "user-2" }) };
+
+  await assert.rejects(
+    async () => respondToTransfer(createCtx("TEACHER", "user-1"), "tr1", { action: "cancel" }),
+    (err: unknown) => err instanceof MockWorkspaceError && err.message === "Only the requesting teacher can cancel this request." && err.status === 403,
   );
 });
 
 test("respondToTransfer - not found", async () => {
+  resetDb();
   const { respondToTransfer } = loadTransfers();
-  const ctx = createCtx();
-
   mockDb.transferRequest = { findFirst: async () => null };
 
   await assert.rejects(
-    async () => respondToTransfer(ctx, "tr1", { action: "accept" }),
-    (err: unknown) => err instanceof MockWorkspaceError && err.message === "Transfer request not found." && err.status === 404
-  );
-});
-
-test("respondToTransfer - cancel, must be requester", async () => {
-  const { respondToTransfer } = loadTransfers();
-  const ctx = createCtx("TEACHER", "user-1");
-
-  mockDb.transferRequest = { findFirst: async () => ({ requesterId: "t2" }) };
-
-  await assert.rejects(
-    async () => respondToTransfer(ctx, "tr1", { action: "cancel" }),
-    (err: unknown) => err instanceof MockWorkspaceError && err.message === "Only the requesting teacher can cancel this request." && err.status === 403
-  );
-});
-
-test("respondToTransfer - accept, must be target teacher", async () => {
-  const { respondToTransfer } = loadTransfers();
-  const ctx = createCtx("TEACHER", "user-1");
-
-  mockDb.transferRequest = { findFirst: async () => ({ targetTeacherId: "t2" }) };
-
-  await assert.rejects(
-    async () => respondToTransfer(ctx, "tr1", { action: "accept" }),
-    (err: unknown) => err instanceof MockWorkspaceError && err.message === "Only the target teacher can respond to this request." && err.status === 403
-  );
-});
-
-test("respondToTransfer - decline, must be target teacher", async () => {
-  const { respondToTransfer } = loadTransfers();
-  const ctx = createCtx("TEACHER", "user-1");
-
-  mockDb.transferRequest = { findFirst: async () => ({ targetTeacherId: "t2" }) };
-
-  await assert.rejects(
-    async () => respondToTransfer(ctx, "tr1", { action: "decline" }),
-    (err: unknown) => err instanceof MockWorkspaceError && err.message === "Only the target teacher can respond to this request." && err.status === 403
+    async () => respondToTransfer(createCtx(), "tr1", { action: "accept" }),
+    (err: unknown) => err instanceof MockWorkspaceError && err.message === "Transfer request not found." && err.status === 404,
   );
 });
