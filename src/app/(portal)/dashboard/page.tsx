@@ -69,7 +69,7 @@ export default async function DashboardPage() {
       include: {
         group: { select: { id: true, name: true } },
         teacher: { select: { id: true, name: true } },
-        participants: { include: { learner: { select: { id: true, name: true } } } },
+        participants: { select: { attendance: true, learner: { select: { id: true, name: true } } } },
         covers: { include: { teacher: { select: { name: true } } } },
       },
       orderBy: { startsAt: "asc" },
@@ -113,6 +113,21 @@ export default async function DashboardPage() {
       .reduce((sum, allocation) => sum + allocation.amount, 0);
     return charge.dueAt !== null && charge.dueAt < now && charge.amount > paid;
   });
+
+  // Needs attention: time-sensitive items requiring a decision now.
+  const unmarkedSessions = todaySessions.filter((session) =>
+    session.participants.some((participant) => participant.attendance === "NOT_MARKED"),
+  );
+  const overdueHomework = openHomework.filter(
+    (target) => target.assignment.dueAt && new Date(target.assignment.dueAt) < now,
+  );
+  const overdueFeeCount = feeRows.filter((charge) => {
+    const paid = charge.allocations
+      .filter((allocation) => !allocation.payment.reversedAt)
+      .reduce((sum, allocation) => sum + allocation.amount, 0);
+    return charge.dueAt !== null && charge.dueAt < now && charge.amount > paid;
+  }).length;
+  const needsAttentionCount = unmarkedSessions.length + overdueHomework.length + overdueFeeCount;
 
   const greeting = new Intl.DateTimeFormat(language === "vi" ? "vi-VN" : "en", {
     weekday: "long",
@@ -190,6 +205,58 @@ export default async function DashboardPage() {
           </Link>
         ))}
       </section>
+
+      {needsAttentionCount > 0 && (
+        <section className="panel needs-attention">
+          <div className="panel-header">
+            <div>
+              <div className="panel-title">{t("Needs your attention")}</div>
+              <p className="panel-subtitle">{t("Time-sensitive items that need a decision from you.")}</p>
+            </div>
+            <Link className="text-link" href="/fees">{t("See all →")}</Link>
+          </div>
+          <div className="attention-list">
+            {unmarkedSessions.length > 0 && (
+              <div className="attention-item attention-attendance">
+                <span className="attention-dot"></span>
+                <div>
+                  <div className="attention-title">{t("Attendance not yet marked")}</div>
+                  <div className="attention-meta">
+                    {unmarkedSessions.map((session) => session.title).join(", ")}{" "}
+                    {t("{count} session{s} awaiting attendance", { count: unmarkedSessions.length, s: unmarkedSessions.length === 1 ? "" : "s" })}
+                  </div>
+                </div>
+                <Link href="/timetable" className="attention-link">{t("Mark attendance →")}</Link>
+              </div>
+            )}
+            {overdueHomework.length > 0 && (
+              <div className="attention-item attention-homework">
+                <span className="attention-dot"></span>
+                <div>
+                  <div className="attention-title">{t("Overdue homework")}</div>
+                  <div className="attention-meta">
+                    {overdueHomework.map((target) => target.assignment.title).join(", ")}{" "}
+                    {t("{count} assignment{s} past due", { count: overdueHomework.length, s: overdueHomework.length === 1 ? "" : "s" })}
+                  </div>
+                </div>
+                <Link href="/assignments" className="attention-link">{t("Review →")}</Link>
+              </div>
+            )}
+            {overdueFeeCount > 0 && (
+              <div className="attention-item attention-fees">
+                <span className="attention-dot"></span>
+                <div>
+                  <div className="attention-title">{t("Overdue fees")}</div>
+                  <div className="attention-meta">
+                    {t("{count} charge{s} past due", { count: overdueFeeCount, s: overdueFeeCount === 1 ? "" : "s" })}
+                  </div>
+                </div>
+                <Link href="/fees" className="attention-link">{t("View charges →")}</Link>
+              </div>
+            )}
+          </div>
+        </section>
+      )}
 
       <div className="dashboard-grid">
         <section className="panel">

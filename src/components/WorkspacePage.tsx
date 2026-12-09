@@ -1,7 +1,7 @@
 "use client";
 
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
-import { BookOpen, CalendarDays, Check, ClipboardList, GraduationCap, Plus, Search, Eye, UsersRound, X, Trash2, Pencil, Send, UserPlus } from "lucide-react";
+import { BookOpen, CalendarDays, Check, ChevronLeft, ChevronRight, ClipboardList, GraduationCap, Plus, Search, Eye, UsersRound, X, Trash2, Pencil, Send, UserPlus } from "lucide-react";
 import { useLanguage } from "@/components/LanguageProvider";
 import Link from "next/link";
 import { Modal } from "@/components/Modal";
@@ -63,6 +63,10 @@ function ResourcePage({ config, role, section }: { config: Config; role: string;
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [scheduleFilter, setScheduleFilter] = useState("upcoming");
+  const [sortKey, setSortKey] = useState<string | null>(null);
+  const [sortDirection, setSortDirection] = useState<"asc" | "desc">("asc");
+  const [page, setPage] = useState(1);
+  const [pageSize] = useState(20);
   const [editing, setEditing] = useState<JsonRow | null>(null);
   const [viewing, setViewing] = useState<JsonRow | null>(null);
   const [rosterGroup, setRosterGroup] = useState<JsonRow | null>(null);
@@ -75,6 +79,15 @@ function ResourcePage({ config, role, section }: { config: Config; role: string;
     .filter((field) => manager || field.name !== "teacherId")
     .map((field) => manager && field.name === "teacherId" ? { ...field, required: true } : field), [config.fields, manager]);
   const editorConfig = useMemo(() => ({ ...config, fields }), [config, fields]);
+
+  function toggleSort(key: string) {
+    if (sortKey === key) {
+      setSortDirection(sortDirection === "asc" ? "desc" : "asc");
+    } else {
+      setSortKey(key);
+      setSortDirection("asc");
+    }
+  }
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -107,13 +120,40 @@ function ResourcePage({ config, role, section }: { config: Config; role: string;
   const filtered = useMemo(() => {
     const searchLower = search.toLowerCase();
     return rows.filter((row) => {
-    if (!JSON.stringify(row).toLowerCase().includes(searchLower)) return false;
-    if (config.resource !== "sessions" || scheduleFilter === "all") return true;
-    const date = new Date(String(row.startsAt));
-    if (scheduleFilter === "today") return centerLocalValue(date).slice(0, 10) === centerLocalValue(new Date()).slice(0, 10);
-    return row.status === "SCHEDULED" && new Date(String(row.endsAt)) >= new Date();
+      if (!JSON.stringify(row).toLowerCase().includes(searchLower)) return false;
+      if (config.resource !== "sessions" || scheduleFilter === "all") return true;
+      const date = new Date(String(row.startsAt));
+      if (scheduleFilter === "today") return centerLocalValue(date).slice(0, 10) === centerLocalValue(new Date()).slice(0, 10);
+      return row.status === "SCHEDULED" && new Date(String(row.endsAt)) >= new Date();
     });
   }, [rows, search, scheduleFilter, config.resource]);
+
+  const sortValue = (row: JsonRow, key: string) => {
+    const parts = key.split(".");
+    let value: JsonValue = row;
+    for (const part of parts) {
+      value = value && typeof value === "object" && !Array.isArray(value) && !(value instanceof Date) ? (value as JsonRow)[part] : undefined;
+    }
+    return value;
+  };
+
+  const sorted = useMemo(() => {
+    if (!sortKey) return filtered;
+    return [...filtered].sort((a, b) => {
+      const va = sortValue(a, sortKey);
+      const vb = sortValue(b, sortKey);
+      if (va === vb) return 0;
+      if (va === null || va === undefined) return sortDirection === "asc" ? 1 : -1;
+      if (vb === null || vb === undefined) return sortDirection === "asc" ? -1 : 1;
+      const comparison = String(va).localeCompare(String(vb), undefined, { numeric: true });
+      return sortDirection === "asc" ? comparison : -comparison;
+    });
+  }, [filtered, sortKey, sortDirection]);
+
+  const paginated = useMemo(() => {
+    const start = (page - 1) * pageSize;
+    return sorted.slice(start, start + pageSize);
+  }, [sorted, page, pageSize]);
 
   async function remove(row: JsonRow) {
     if (!window.confirm(t("Delete this {item}? This can’t be undone.", { item: t(config.singular) }))) return;
@@ -139,7 +179,15 @@ function ResourcePage({ config, role, section }: { config: Config; role: string;
     {section === "schedule" && <div className="workflow-toolbar"><div className="segmented-control" role="group" aria-label={t("Filter sessions")}>{["upcoming", "today", "all"].map((value) => <button key={value} aria-pressed={scheduleFilter === value} onClick={() => setScheduleFilter(value)}>{t(value === "upcoming" ? "Upcoming" : value === "today" ? "Today" : "All sessions")}</button>)}</div><span className="field-hint">{t("Times shown in Vietnam time (UTC+7)")}</span></div>}
     <section className="panel">
       <div className="panel-header"><div><div className="panel-title">{filtered.length} {language === "vi" ? t(config.singular) : `${config.singular}${filtered.length === 1 ? "" : config.resource === "groups" ? "es" : "s"}`}</div><p className="panel-subtitle">{t(sectionCopy[section])}</p></div></div>
-      <div className="section-toolbar" style={{ padding: "0 16px 14px" }}><label className="search-field"><Search size={14} /><input aria-label={t(`Search ${config.title}…`)} placeholder={t(`Search ${config.title}…`)} value={search} onChange={(event) => setSearch(event.target.value)} /></label></div>
+      <div className="section-toolbar" style={{ padding: "0 16px 14px" }}><label className="search-field"><Search size={14} /><input aria-label={t(`Search ${config.title}…`)} placeholder={t(`Search ${config.title}…`)} value={search} onChange={(event) => setSearch(event.target.value)} /></label>
+        {search || (section === "schedule" && scheduleFilter !== "upcoming") && (
+          <div className="filter-chips">
+            {search && <span className="filter-chip">{t("Search: {query}", { query: search })}<button className="filter-chip-remove" onClick={() => setSearch("")} aria-label={t("Clear search")}>×</button></span>}
+            {section === "schedule" && scheduleFilter !== "upcoming" && <span className="filter-chip">{t(scheduleFilter === "today" ? "Filter: today" : "Filter: all sessions")}<button className="filter-chip-remove" onClick={() => setScheduleFilter("upcoming")} aria-label={t("Clear filter")}>×</button></span>}
+            <button className="filter-chip-remove filter-chip-clear" onClick={() => { setSearch(""); setScheduleFilter("upcoming"); }}>{t("Clear all filters")}</button>
+          </div>
+        )}
+      </div>
       {loading ? (
         <div className="empty-state"><div className="empty-title">{t("Loading your workspace…")}</div></div>
       ) : filtered.length === 0 ? (
@@ -151,27 +199,52 @@ function ResourcePage({ config, role, section }: { config: Config; role: string;
           {canCreate && !search && rows.length === 0 && <button className="button-primary" onClick={() => { setEditing(null); setCreating(true); }}><Plus size={14} /> {t("Add your first {item}", { item: t(config.singular) })}</button>}
         </div>
       ) : (
-        <div className="table-wrap"><table className="data-table">
-          <thead><tr>{config.columns.map((column) => <th key={column.key}>{t(column.label)}</th>)}<th aria-label={t("Actions")} /></tr></thead>
-          <tbody>{filtered.map((row) => <tr key={String(row.id)}>
-            {config.columns.map((column, index) => <td key={column.key}>
-              {index === 0 && (config.resource === "learners" || config.resource === "groups" || config.resource === "grades") ? (
-                <div className="person-cell"><div className="person-avatar">{initials(valueAt(row, column.key, language, t))}</div><div><div className="person-name">{config.resource === "learners" ? <Link className="text-link" href={`/learners/${row.id}`}>{valueAt(row, column.key, language, t)}</Link> : config.resource === "groups" ? <Link className="text-link" href={`/groups/${row.id}`}>{valueAt(row, column.key, language, t)}</Link> : valueAt(row, column.key, language, t)}</div><div className="person-sub">{config.resource === "learners" ? valueAt(row, "email", language, t) : config.resource === "grades" ? (rowCount(row, "classes") ? t("{count} classes", { count: rowCount(row, "classes") }) : t("No classes yet")) : rowCount(row, "learners") ? t("{count} students", { count: rowCount(row, "learners") }) : t("No students yet")}</div></div></div>
-              ) : column.key === "learner.name" && row.group && !row.learner ? (
-                <span>{String((row.group as JsonRow).name ?? t("Class"))}</span>
-              ) : column.key === "status" || column.key === "attendance" ? (
-                <span className={`badge ${["CANCELLED", "ABSENT", "NEEDS_REVIEW"].includes(String(row[column.key])) ? "warn" : row[column.key] === "ARCHIVED" ? "muted" : ""}`}>{valueAt(row, column.key, language, t)}</span>
-              ) : <span>{valueAt(row, column.key, language, t)}</span>}
-            </td>)}
-            <td><div style={{ display: "flex", justifyContent: "flex-end", gap: 3 }}>
-              <button className="table-action" title={t("View details")} aria-label={t("View details")} onClick={() => setViewing(row)}><Eye size={14} /><span>{t("View")}</span></button>
-              {config.resource === "groups" && manager && <button className="table-action" title={t("Manage roster")} aria-label={t("Manage {name} roster", { name: String(row.name) })} onClick={() => setRosterGroup(row)}><UserPlus size={13} /><span>{t("Roster")}</span></button>}
-              {config.resource === "assignments" && !manager && <button className="table-action" title={t("Toggle completion")} aria-label={t("Toggle assignment completion")} onClick={() => void markAssignment(row)}><Check size={14} /><span>{t(row.status === "COMPLETED" ? "Reopen" : "Complete")}</span></button>}
-              {(manager || ["sessions", "notes", "progress"].includes(config.resource)) && <button className="table-action" title={t("Edit")} aria-label={t("Edit {item}", { item: t(config.singular) })} onClick={() => { setEditing(row); setCreating(true); }}><Pencil size={13} /><span>{t("Edit")}</span></button>}
-              {manager && <button className="table-action" title={t("Delete")} aria-label={t("Delete {item}", { item: t(config.singular) })} onClick={() => void remove(row)}><Trash2 size={13} /></button>}
-            </div></td>
-          </tr>)}</tbody>
-        </table></div>
+        <>
+          <div className="table-wrap"><table className="data-table">
+            <thead>
+              <tr>
+                {config.columns.map((column) => {
+                  const active = sortKey === column.key;
+                  return (
+                    <th key={column.key} className="sortable-header" onClick={() => void toggleSort(column.key)}>
+                      {t(column.label)}
+                      {active && (sortDirection === "asc" ? <span className="sort-indicator">▲</span> : <span className="sort-indicator">▼</span>)}
+                    </th>
+                  );
+                })}
+                <th aria-label={t("Actions")} />
+              </tr>
+            </thead>
+            <tbody>{paginated.map((row) => <tr key={String(row.id)}>
+              {config.columns.map((column, index) => <td key={column.key}>
+                {index === 0 && (config.resource === "learners" || config.resource === "groups" || config.resource === "grades") ? (
+                  <div className="person-cell"><div className="person-avatar">{initials(valueAt(row, column.key, language, t))}</div><div><div className="person-name">{config.resource === "learners" ? <Link className="text-link" href={`/learners/${row.id}`}>{valueAt(row, column.key, language, t)}</Link> : config.resource === "groups" ? <Link className="text-link" href={`/groups/${row.id}`}>{valueAt(row, column.key, language, t)}</Link> : valueAt(row, column.key, language, t)}</div><div className="person-sub">{config.resource === "learners" ? valueAt(row, "email", language, t) : config.resource === "grades" ? (rowCount(row, "classes") ? t("{count} classes", { count: rowCount(row, "classes") }) : t("No classes yet")) : rowCount(row, "learners") ? t("{count} students", { count: rowCount(row, "learners") }) : t("No students yet")}</div></div></div>
+                ) : column.key === "learner.name" && row.group && !row.learner ? (
+                  <span>{String((row.group as JsonRow).name ?? t("Class"))}</span>
+                ) : column.key === "status" || column.key === "attendance" ? (
+                  <span className={`badge ${["CANCELLED", "ABSENT", "NEEDS_REVIEW"].includes(String(row[column.key])) ? "warn" : row[column.key] === "ARCHIVED" ? "muted" : ""}`}>{valueAt(row, column.key, language, t)}</span>
+                ) : <span>{valueAt(row, column.key, language, t)}</span>}
+              </td>)}
+              <td><div style={{ display: "flex", justifyContent: "flex-end", gap: 3 }}>
+                <button className="table-action" title={t("View details")} aria-label={t("View details")} onClick={() => setViewing(row)}><Eye size={14} /><span>{t("View")}</span></button>
+                {config.resource === "groups" && manager && <button className="table-action" title={t("Manage roster")} aria-label={t("Manage {name} roster", { name: String(row.name) })} onClick={() => setRosterGroup(row)}><UserPlus size={13} /><span>{t("Roster")}</span></button>}
+                {config.resource === "assignments" && !manager && <button className="table-action" title={t("Toggle completion")} aria-label={t("Toggle assignment completion")} onClick={() => void markAssignment(row)}><Check size={14} /><span>{t(row.status === "COMPLETED" ? "Reopen" : "Complete")}</span></button>}
+                {(manager || ["sessions", "notes", "progress"].includes(config.resource)) && <button className="table-action" title={t("Edit")} aria-label={t("Edit {item}", { item: t(config.singular) })} onClick={() => { setEditing(row); setCreating(true); }}><Pencil size={13} /><span>{t("Edit")}</span></button>}
+                {manager && <button className="table-action" title={t("Delete")} aria-label={t("Delete {item}", { item: t(config.singular) })} onClick={() => void remove(row)}><Trash2 size={13} /></button>}
+              </div></td>
+            </tr>)}</tbody>
+          </table></div>
+          {sorted.length > pageSize && (
+            <div className="pagination-controls" style={{ padding: "0 16px 16px", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
+              <div className="pagination-info">{t("{start}-{end} of {total} {item}", { start: (page - 1) * pageSize + 1, end: Math.min(page * pageSize, sorted.length), total: sorted.length, item: t(config.singular) })}</div>
+              <div className="pagination-actions" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <button className="table-action" disabled={page === 1} onClick={() => setPage(page - 1)} aria-label={t("Previous page")}><ChevronLeft size={13} /></button>
+                <span className="pagination-page">{page}</span>
+                <button className="table-action" disabled={page * pageSize >= sorted.length} onClick={() => setPage(page + 1)} aria-label={t("Next page")}><ChevronRight size={13} /></button>
+              </div>
+            </div>
+          )}
+        </>
       )}
     </section>
     {viewing && <RecordDetails config={editorConfig} row={viewing} lookups={lookups} onClose={() => setViewing(null)} />}

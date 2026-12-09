@@ -381,3 +381,36 @@ button:disabled { cursor: wait; opacity: .6; }
   .modal-body { padding: 18px; }
   .page-heading p { font-size: 13px; }
 }
+
+/* Sortable table headers. */
+.sortable-header { cursor: pointer; user-select: none; display: flex; align-items: center; gap: 5px; }
+.sortable-header:hover { color: var(--ink); background: #f2f5f1; }
+.sort-indicator { font-size: 9px; color: #9aa39e; }
+
+/* Filter chips showing active filters above a table. */
+.filter-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-left: 14px; }
+.filter-chip { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px; border-radius: 10px; background: #eef4f8; color: #5d8198; font-size: 9px; font-weight: 700; }
+.filter-chip-remove { border: 0; background: transparent; color: #5d8198; cursor: pointer; padding: 0; line-height: 1; }
+.filter-chip-remove:hover { color: #2f745c; }
+.filter-chip-clear { border: 0; background: transparent; color: #8e9992; font-size: 9px; cursor: pointer; margin-left: 8px; padding: 0 4px; }
+.filter-chip-clear:hover { color: var(--ink); text-decoration: underline; }
+
+/* Pagination controls. */
+.pagination-controls { font-size: 10px; color: #6d7972; }
+.pagination-actions { display: flex; align-items: center; gap: 6px; }
+.pagination-page { min-width: 22px; text-align: center; color: var(--ink); font-weight: 700; }
+
+/* Dashboard needs-attention panel. */
+.needs-attention { border-color: #e87960; }
+.needs-attention .panel-title { color: #b24b39; }
+.attention-list { padding: 0 20px 16px; display: flex; flex-direction: column; gap: 10px; }
+.attention-item { display: flex; align-items: center; gap: 10px; padding: 11px 14px; border-radius: 11px; background: #fff6e5; border: 1px solid #f3e8cd; }
+.attention-item.attention-attendance { background: #eef4f8; border-color: #cfdce4; }
+.attention-item.attention-homework { background: #fff0eb; border-color: #f4d8cb; }
+.attention-dot { width: 7px; height: 7px; border-radius: 50%; background: #f2cb68; flex-shrink: 0; }
+.attention-item.attention-attendance .attention-dot { background: #5d8198; }
+.attention-item.attention-homework .attention-dot { background: #e87960; }
+.attention-title { font-size: 10px; font-weight: 700; color: var(--ink); margin-bottom: 1px; }
+.attention-meta { font-size: 9px; color: #8e9992; }
+.attention-link { font-size: 9px; font-weight: 700; color: var(--green); margin-left: auto; }
+.attention-link:hover { text-decoration: underline; }
