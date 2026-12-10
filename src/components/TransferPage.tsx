@@ -3,6 +3,10 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { ArrowRight, ArrowRightLeft, Check, Clock3, X } from "lucide-react";
 import { useLanguage } from "@/components/LanguageProvider";
+import { Button } from "@/components/ui/button";
+import { Label } from "@/components/ui/label";
+import { Select } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
 
 type Person = { id: string; name: string };
 type Learner = { id: string; name: string };
@@ -96,18 +100,18 @@ export function TransferPage({ role, userId }: { role: string; userId: string })
 
   return <main className="page-content">
     <div className="page-heading"><div><div className="eyebrow">{t("Teaching team")}</div><h1>{t("Class and enrolment transfers")}</h1><p>{t("Hand a class or a single enrolment to a teammate with their agreement. A student can keep other classes where they are.")}</p></div></div>
-    {error && <div className="auth-error" role="alert">{t(error)}<button className="button-quiet" onClick={() => setError("")} aria-label={t("Dismiss error")}><X size={13} /></button></div>}
+    {error && <div className="auth-error" role="alert">{t(error)}<Button variant="ghost" size="sm" onClick={() => setError("")} aria-label={t("Dismiss error")}><X size={13} /></Button></div>}
     {notice && <div className="transfer-notice" role="status"><Check size={14} />{t(notice)}</div>}
 
     {!manager && <section className="panel transfer-compose">
       <div className="panel-header"><div><div className="panel-title">{t("Request a handoff")}</div><p className="panel-subtitle">{t("Only one pending transfer is allowed for each class or enrolment.")}</p></div><div className="transfer-icon"><ArrowRightLeft size={17} /></div></div>
       <form className="transfer-form" onSubmit={(event) => void create(event)}>
-        <fieldset className="target-choice"><legend>{t("What are you transferring?")}</legend><div className="segmented-control">{(["CLASS", "ENROLMENT"] as const).map((value) => <button type="button" key={value} aria-pressed={scope === value} onClick={() => setScope(value)}>{t(value === "CLASS" ? "Whole class" : "One enrolment")}</button>)}</div></fieldset>
-        {scope === "CLASS" ? <div className="field"><label htmlFor="transfer-class">{t("Class")}</label><select id="transfer-class" required value={groupId} onChange={(event) => setGroupId(event.target.value)}><option value="">{t("Choose a class…")}</option>{data.classes.map((row) => <option key={row.id} value={row.id}>{row.name}{row.subject ? ` · ${row.subject}` : ""}{row._count ? ` · ${t("{count} students", { count: row._count.enrolments })}` : ""}</option>)}</select></div>
-          : <div className="field"><label htmlFor="transfer-enrolment">{t("Enrolment")}</label><select id="transfer-enrolment" required value={enrolmentId} onChange={(event) => setEnrolmentId(event.target.value)}><option value="">{t("Choose an enrolment…")}</option>{data.enrolments.map((row) => <option key={row.id} value={row.id}>{row.learner.name} · {row.group?.name ?? row.subject ?? t("One-to-one")}</option>)}</select></div>}
-        <div className="field"><label htmlFor="transfer-teacher">{t("Transfer to")}</label><select id="transfer-teacher" required value={targetTeacherId} onChange={(event) => setTargetTeacherId(event.target.value)}><option value="">{t("Choose a teacher…")}</option>{data.teachers.map((teacher) => <option key={teacher.id} value={teacher.id}>{teacher.name}</option>)}</select></div>
-        <div className="field transfer-message"><label htmlFor="transfer-message">{t("Message")} <span className="optional-label">{t("Optional")}</span></label><textarea id="transfer-message" maxLength={500} value={message} onChange={(event) => setMessage(event.target.value)} placeholder={t("Add context or a handoff note for your teammate.")} /></div>
-        <div className="transfer-submit"><button className="button-primary" disabled={busy || !targetTeacherId || (scope === "CLASS" ? !groupId : !enrolmentId)}>{busy ? t("Sending…") : t("Send request")}<ArrowRight size={14} /></button></div>
+        <fieldset className="target-choice"><legend>{t("What are you transferring?")}</legend><div className="segmented-control">{(["CLASS", "ENROLMENT"] as const).map((value) => <Button key={value} variant={scope === value ? "default" : "ghost"} size="sm" onClick={() => setScope(value)}>{t(value === "CLASS" ? "Whole class" : "One enrolment")}</Button>)}</div></fieldset>
+        {scope === "CLASS" ? <div className="field"><Label htmlFor="transfer-class">{t("Class")}</Label><Select id="transfer-class" required value={groupId} onChange={(event) => setGroupId(event.target.value)}><option value="">{t("Choose a class…")}</option>{data.classes.map((row) => <option key={row.id} value={row.id}>{row.name}{row.subject ? ` · ${row.subject}` : ""}{row._count ? ` · ${t(row._count.enrolments === 1 ? "{count} student" : "{count} students", { count: row._count.enrolments })}` : ""}</option>)}</Select></div>
+          : <div className="field"><Label htmlFor="transfer-enrolment">{t("Enrolment")}</Label><Select id="transfer-enrolment" required value={enrolmentId} onChange={(event) => setEnrolmentId(event.target.value)}><option value="">{t("Choose an enrolment…")}</option>{data.enrolments.map((row) => <option key={row.id} value={row.id}>{row.learner.name} · {row.group?.name ?? row.subject ?? t("One-to-one")}</option>)}</Select></div>}
+        <div className="field"><Label htmlFor="transfer-teacher">{t("Transfer to")}</Label><Select id="transfer-teacher" required value={targetTeacherId} onChange={(event) => setTargetTeacherId(event.target.value)}><option value="">{t("Choose a teacher…")}</option>{data.teachers.map((teacher) => <option key={teacher.id} value={teacher.id}>{teacher.name}</option>)}</Select></div>
+        <div className="field transfer-message"><Label htmlFor="transfer-message">{t("Message")} <span className="optional-label">{t("Optional")}</span></Label><Textarea id="transfer-message" maxLength={500} value={message} onChange={(event) => setMessage(event.target.value)} placeholder={t("Add context or a handoff note for your teammate.")} /></div>
+        <div className="transfer-submit"><Button disabled={busy || !targetTeacherId || (scope === "CLASS" ? !groupId : !enrolmentId)}>{busy ? t("Sending…") : t("Send request")}<ArrowRight size={14} /></Button></div>
       </form>
     </section>}
 
@@ -128,6 +132,6 @@ function TransferCard({ request, action, busy, incoming = false, compact = false
   const detail = request.enrolment ? `${request.enrolment.group?.name ?? request.enrolment.subject ?? t("One-to-one")}` : request.group?.subject ?? "";
   return <article className={`transfer-card ${compact ? "compact" : ""}`}>
     <div className="transfer-card-main"><div className="person-avatar">{learnerName.split(" ").map((part) => part[0]).join("").slice(0, 2).toUpperCase()}</div><div className="transfer-copy"><strong>{learnerName}</strong>{detail && <span>{detail}</span>}<span>{t(incoming ? "From {name}" : "To {name}", { name: incoming ? request.requester.name : request.targetTeacher.name })} · {new Intl.DateTimeFormat(language === "vi" ? "vi-VN" : "en", { month: "short", day: "numeric", year: "numeric" }).format(new Date(request.createdAt))}</span>{request.message && <p>{request.message}</p>}{request.responseMessage && <p className="transfer-response">{t("Response: {message}", { message: request.responseMessage })}</p>}</div><span className={`transfer-status ${request.status.toLowerCase()}`}>{t(statusLabel[request.status])}</span></div>
-    {pending && !readOnly && <div className="transfer-actions">{incoming ? <><button className="button-primary" disabled={busy} onClick={() => void action(request.id, "accept")}><Check size={13} />{t("Accept")}</button><button className="button-secondary" disabled={busy} onClick={() => void action(request.id, "decline")}><X size={13} />{t("Decline")}</button></> : <button className="button-secondary" disabled={busy} onClick={() => void action(request.id, "cancel")}><X size={13} />{t("Cancel request")}</button>}</div>}
+    {pending && !readOnly && <div className="transfer-actions">{incoming ? <><Button disabled={busy} onClick={() => void action(request.id, "accept")}><Check size={13} />{t("Accept")}</Button><Button variant="ghost" size="sm" disabled={busy} onClick={() => void action(request.id, "decline")}><X size={13} />{t("Decline")}</Button></> : <Button variant="ghost" size="sm" disabled={busy} onClick={() => void action(request.id, "cancel")}><X size={13} />{t("Cancel request")}</Button>}</div>}
   </article>;
 }

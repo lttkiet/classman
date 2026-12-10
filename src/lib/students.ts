@@ -138,6 +138,10 @@ export async function studentPicker(ctx: WorkspaceContext) {
     where: { centerId: ctx.center.id, status: "ACTIVE" },
     include: {
       mainTeacher: { select: { id: true, name: true } },
+      learners: {
+        include: { learner: { select: { id: true, name: true, level: true } } },
+        orderBy: { learner: { name: "asc" } },
+      },
       enrolments: {
         where: { status: "ACTIVE" },
         include: { learner: { select: { id: true, name: true, level: true } } },
@@ -146,21 +150,38 @@ export async function studentPicker(ctx: WorkspaceContext) {
     },
     orderBy: { name: "asc" },
   });
-  const rows = groups.map((group) => ({
-    id: group.id,
-    name: group.name,
-    subject: group.subject,
-    level: group.level,
-    mainTeacher: group.mainTeacher,
-    isOwn: manager || group.mainTeacherId === ctx.user.id || group.enrolments.some((enrolment) => enrolment.teacherId === ctx.user.id),
-    students: group.enrolments.map((enrolment) => ({
-      id: enrolment.learner.id,
-      name: enrolment.learner.name,
-      className: group.name,
-      level: enrolment.learner.level,
-      isOwn: manager || group.mainTeacherId === ctx.user.id || enrolment.teacherId === ctx.user.id,
-    })),
-  }));
+  const rows = groups.map((group) => {
+    const isOwnGroup = manager || group.mainTeacherId === ctx.user.id || group.enrolments.some((enrolment) => enrolment.teacherId === ctx.user.id);
+    const members = new Map<string, { id: string; name: string; className: string; level: string | null; isOwn: boolean }>();
+    for (const link of group.learners) {
+      members.set(link.learner.id, {
+        id: link.learner.id,
+        name: link.learner.name,
+        className: group.name,
+        level: link.learner.level,
+        isOwn: isOwnGroup,
+      });
+    }
+    for (const enrolment of group.enrolments) {
+      if (members.has(enrolment.learner.id)) continue;
+      members.set(enrolment.learner.id, {
+        id: enrolment.learner.id,
+        name: enrolment.learner.name,
+        className: group.name,
+        level: enrolment.learner.level,
+        isOwn: manager || group.mainTeacherId === ctx.user.id || enrolment.teacherId === ctx.user.id,
+      });
+    }
+    return {
+      id: group.id,
+      name: group.name,
+      subject: group.subject,
+      level: group.level,
+      mainTeacher: group.mainTeacher,
+      isOwn: isOwnGroup,
+      students: [...members.values()].sort((a, b) => a.name.localeCompare(b.name)),
+    };
+  });
   const oneToOne = manager
     ? await db.enrolment.findMany({
         where: { centerId: ctx.center.id, status: "ACTIVE", groupId: null },
@@ -195,7 +216,7 @@ export async function getClassDetail(ctx: WorkspaceContext, groupId: string) {
         orderBy: { startsAt: "asc" },
         where: { startsAt: { gte: new Date(Date.now() - 7 * 86400000) } },
         take: 30,
-        include: { participants: { include: { learner: { select: { id: true, name: true } } } }, covers: { include: { teacher: { select: { id: true, name: true } } } } },
+        include: { teacher: { select: { id: true, name: true } }, participants: { include: { learner: { select: { id: true, name: true } } } }, covers: { include: { teacher: { select: { id: true, name: true } } } } },
       },
       materials: { orderBy: { createdAt: "desc" } },
       documents: { where: { scope: "CLASS" }, select: { id: true, title: true, fileName: true, contentType: true, size: true, createdAt: true } },

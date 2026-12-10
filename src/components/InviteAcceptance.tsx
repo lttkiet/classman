@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { BookOpenCheck } from "lucide-react";
 import { authClient } from "@/lib/auth-client";
 import { LanguageSelect, useLanguage } from "@/components/LanguageProvider";
+import { Button } from "@/components/ui/button";
 
 type Invitation = { email: string; role: string; centerName: string };
 
@@ -45,7 +46,7 @@ export function InviteAcceptance({ token }: { token: string }) {
     <div className="setup-language"><LanguageSelect /></div>
     <div className="brand" style={{ padding: "0 0 25px" }}><div className="brand-mark"><BookOpenCheck size={19} /></div><div><div className="brand-name">Classman</div><div className="brand-caption">{t("A calmer way to teach")}</div></div></div>
     <div className="eyebrow">{t("Team invitation")}</div>
-    {invitation ? <><h1>{t("Join {center}", { center: invitation.centerName })}</h1><p>{t("You’ve been invited as a {role}. Accept with {email} to join the center workspace.", { role: t(invitation.role.toLowerCase()), email: invitation.email })}</p>{session.data?.user ? <button className="button-primary auth-submit" disabled={busy} onClick={accept}>{busy ? t("Joining…") : t("Accept invitation")}</button> : <><p>{t("Activate your account or sign in with the invited email to continue.")}</p><div style={{ display: "flex", gap: 9 }}><Link className="button-primary" href={`/register?invite=${token}`}>{t("Activate account")}</Link><Link className="button-secondary" href={`/login?invite=${token}`}>{t("Sign in")}</Link></div></>}</> : <><h1>{error ? t("Invitation unavailable") : t("Checking invitation…")}</h1><p>{error ? t(error) : t("Just a moment while we look up this invitation.")}</p></>}
+    {invitation ? <><h1>{t("Join {center}", { center: invitation.centerName })}</h1><p>{t("You’ve been invited as a {role}. Accept with {email} to join the center workspace.", { role: t(invitation.role.toLowerCase()), email: invitation.email })}</p>{session.data?.user ? <Button disabled={busy} onClick={accept}>{busy ? t("Joining…") : t("Accept invitation")}</Button> : <><p>{t("Activate your account or sign in with the invited email to continue.")}</p><div style={{ display: "flex", gap: 9 }}><Link className="button-primary" href={`/register?invite=${token}`}>{t("Activate account")}</Link><Link className="button-secondary" href={`/login?invite=${token}`}>{t("Sign in")}</Link></div></>}</> : <><h1>{error ? t("Invitation unavailable") : t("Checking invitation…")}</h1><p>{error ? t(error) : t("Just a moment while we look up this invitation.")}</p></>}
     {error && invitation && <div role="alert" className="auth-error">{t(error)}</div>}
   </section></main>;
 }

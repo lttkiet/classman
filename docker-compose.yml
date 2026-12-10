@@ -16,5 +16,67 @@ services:
       timeout: 5s
       retries: 10
 
+  # One-off migration service: applies checked-in Prisma migrations against db.
+  migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: prisma
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: ${DATABASE_URL}
+    command: npx prisma migrate deploy
+    restart: "no"
+
+  # One-off bootstrap service: creates the demo admin account and seeds sample
+  # records. Intended for local/demo initialisation (run with
+  # `docker compose run --rm bootstrap`). Not started automatically so a fixed
+  # admin is not created in production.
+  bootstrap:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: prisma
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: ${DATABASE_URL}
+      BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL}
+      BOOTSTRAP_ADMIN_NAME: ${BOOTSTRAP_ADMIN_NAME}
+      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD}
+      BOOTSTRAP_CENTER_NAME: ${BOOTSTRAP_CENTER_NAME}
+    command: sh -c "node --experimental-strip-types prisma/bootstrap-admin.ts && node --experimental-strip-types prisma/seed.ts"
+    restart: "no"
+
+  # Next.js application server.
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      db:
+        condition: service_healthy
+    ports:
+      - "3000:3000"
+    environment:
+      DATABASE_URL: ${DATABASE_URL}
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET}
+      BETTER_AUTH_URL: ${BETTER_AUTH_URL}
+      APP_URL: ${APP_URL}
+      NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL}
+      SMTP_HOST: ${SMTP_HOST}
+      SMTP_PORT: ${SMTP_PORT}
+      SMTP_USER: ${SMTP_USER}
+      SMTP_PASSWORD: ${SMTP_PASSWORD}
+      SMTP_FROM: ${SMTP_FROM}
+    restart: unless-stopped
+
 volumes:
   teach-portal-data:

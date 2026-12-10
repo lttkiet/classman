@@ -4,6 +4,11 @@ import Link from "next/link";
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { BookOpen, Check, ClipboardList, MessageSquare, Plus, ReceiptText, UserPlus, X } from "lucide-react";
 import { useLanguage } from "@/components/LanguageProvider";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import { Label } from "@/components/ui/label";
 
 type Detail = {
   access: "FULL" | "HISTORY";
@@ -113,10 +118,10 @@ export function StudentPage({ learnerId }: { learnerId: string }) {
       </div>
       {data.canManage && <div className="lesson-actions"><Link href={`/messages?learner=${learnerId}`} className="button-secondary"><MessageSquare size={14} />{t("Send update")}</Link><Link href={`/fees?student=${learnerId}`} className="button-primary"><ReceiptText size={14} />{t("Fees")}</Link></div>}
     </div>
-    {error && <div className="auth-error" role="alert">{t(error)}<button className="button-quiet" onClick={() => setError("")}><X size={13} /></button></div>}
+    {error && <div className="auth-error" role="alert">{t(error)}<Button variant="ghost" size="sm" onClick={() => setError("")}><X size={13} /></Button></div>}
     {notice && <div className="transfer-notice" role="status"><Check size={14} />{t(notice)}</div>}
     <div className="segmented-control" role="tablist" aria-label={t("Student sections")}>
-      {(["overview", "attendance", "homework", "progress", "fees", "messages"] as const).map((value) => <button key={value} role="tab" aria-selected={tab === value} onClick={() => setTab(value)}>{t(value === "overview" ? "Overview" : value === "attendance" ? "Attendance" : value === "homework" ? "Homework" : value === "progress" ? "Progress" : value === "fees" ? "Fees" : "Messages")}</button>)}
+      {(["overview", "attendance", "homework", "progress", "fees", "messages"] as const).map((value) => <Button key={value} role="tab" aria-selected={tab === value} variant="ghost" size="sm" onClick={() => setTab(value)}>{t(value === "overview" ? "Overview" : value === "attendance" ? "Attendance" : value === "homework" ? "Homework" : value === "progress" ? "Progress" : value === "fees" ? "Fees" : "Messages")}</Button>)}
     </div>
 
     {tab === "overview" && <div className="dashboard-grid" style={{ gridTemplateColumns: "minmax(0,1.3fr) minmax(280px,.8fr)", alignItems: "start" }}>
@@ -125,7 +130,7 @@ export function StudentPage({ learnerId }: { learnerId: string }) {
         <div className="detail-grid">
           <div><span>{t("Student")}</span><strong>{data.learner.name}</strong></div>
           <div><span>{t("Level")}</span><strong>{data.learner.level ?? t("Not set")}</strong></div>
-          <div><span>{t("Status")}</span><strong>{t(data.learner.status.toLowerCase())}</strong></div>
+          <div><span>{t("Status")}</span><strong className="capitalize">{t(data.learner.status.toLowerCase())}</strong></div>
           <div><span>{t("Current teacher")}</span><strong>{data.learner.assignedTeacher?.name ?? data.enrolments[0]?.teacher?.name ?? t("Not assigned")}</strong></div>
           <div className="full"><span>{t("Classes and enrolments")}</span><div className="chip-row">{data.enrolments.map((enrolment) => <span className="badge" key={enrolment.id}>{enrolment.group?.name ?? enrolment.subject ?? "One-to-one"} · {t(enrolment.status.toLowerCase())}</span>)}{!data.enrolments.length && <span className="field-hint">{t("No active enrolments.")}</span>}</div></div>
           {data.learner.goal && <div className="full"><span>{t("Learning goal")}</span><strong>{data.learner.goal}</strong></div>}
@@ -137,21 +142,21 @@ export function StudentPage({ learnerId }: { learnerId: string }) {
           <div className="panel-header"><div><div className="panel-title">{t("Parent contacts")}</div><p className="panel-subtitle">{t("The primary contact receives updates by default.")}</p></div></div>
           <div className="contact-list">{data.contacts.map((contact) => <div className="contact-row" key={contact.id}><div className="person-avatar">{contact.name.split(" ").map((part) => part[0]).join("").slice(0, 2)}</div><div><strong>{contact.name} {contact.isPrimary && <span className="badge">{t("Primary")}</span>}</strong><span>{contact.relationship} · {contact.email ?? contact.phone ?? t("No contact details")}</span></div></div>)}{!data.contacts.length && <p className="panel-subtitle" style={{ padding: "0 18px 14px" }}>{data.canManage ? t("No contacts yet. Add one so parent updates can be sent.") : t("Contact details are private to current teachers.")}</p>}</div>
           {data.canManage && <form className="inline-form contact-form" onSubmit={(event) => void addContact(event)}>
-            <input name="name" placeholder={t("Contact name")} required />
-            <input name="relationship" placeholder={t("Relationship")} />
-            <input name="email" type="email" placeholder={t("Email")} />
-            <input name="phone" placeholder={t("Phone")} />
-            <label className="check-line"><input name="primary" type="checkbox" />{t("Primary")}</label>
-            <label className="check-line"><input name="updates" type="checkbox" defaultChecked />{t("Receives updates")}</label>
-            <button className="button-secondary" disabled={busy}><UserPlus size={13} />{t("Add contact")}</button>
+            <Input name="name" placeholder={t("Contact name")} required />
+            <Input name="relationship" placeholder={t("Relationship")} />
+            <Input name="email" type="email" placeholder={t("Email")} />
+            <Input name="phone" placeholder={t("Phone")} />
+            <label className="check-line"><Checkbox name="primary" defaultChecked={false} /><Label htmlFor="primary" className="check-label">{t("Primary")}</Label></label>
+            <label className="check-line"><Checkbox name="updates" defaultChecked /><Label htmlFor="updates" className="check-label">{t("Receives updates")}</Label></label>
+            <Button type="submit" disabled={busy}><UserPlus size={13} />{t("Add contact")}</Button>
           </form>}
         </section>
         <section className="panel">
           <div className="panel-header"><div><div className="panel-title">{t("Recent notes and progress")}</div></div></div>
           <div className="record-panel">{data.notes.slice(0, 3).map((note) => <div className="record-line" key={note.id}><BookOpen size={14} /><div><strong>{note.title}</strong><span>{note.content}</span><small>{note.teacher.name} · {t(note.visibility === "SHARED" ? "Shared" : "Private")}</small></div></div>)}{data.progress.slice(0, 3).map((item) => <div className="record-line" key={item.id}><Plus size={14} /><div><strong>{item.subject} · {item.metric ?? t("General")}</strong><span>{item.score === null ? t("No score recorded") : `${item.score}%`}</span><small>{item.teacher.name}</small></div></div>)}{!data.notes.length && !data.progress.length && <p className="empty-copy">{t("No shared summaries yet.")}</p>}</div>
           {data.canManage && <div className="record-panel" style={{ borderTop: "1px solid var(--line)" }}>
-            <form className="inline-form" onSubmit={(event) => void addNote(event)}><input name="title" placeholder={t("Note title")} required /><textarea name="content" placeholder={t("Write a note for this student")} required /><label className="check-line"><input name="shared" type="checkbox" />{t("Share summary")}</label><button className="button-secondary"><Plus size={13} />{t("Add note")}</button></form>
-            <form className="inline-form" onSubmit={(event) => void addProgress(event)}><input name="subject" placeholder={t("Subject")} required /><input name="metric" placeholder={t("Skill or focus")} /><input name="score" type="number" min="0" max="100" placeholder={t("Score (optional)")} /><textarea name="note" placeholder={t("Observation")} /><label className="check-line"><input name="shared" type="checkbox" />{t("Share summary")}</label><button className="button-secondary"><Plus size={13} />{t("Record progress")}</button></form>
+            <form className="inline-form" onSubmit={(event) => void addNote(event)}><Input name="title" placeholder={t("Note title")} required /><Textarea name="content" placeholder={t("Write a note for this student")} required /><label className="check-line"><Checkbox name="shared" /><Label htmlFor="shared" className="check-label">{t("Share summary")}</Label></label><Button type="submit"><Plus size={13} />{t("Add note")}</Button></form>
+            <form className="inline-form" onSubmit={(event) => void addProgress(event)}><Input name="subject" placeholder={t("Subject")} required /><Input name="metric" placeholder={t("Skill or focus")} /><Input name="score" type="number" min="0" max="100" placeholder={t("Score (optional)")} /><Textarea name="note" placeholder={t("Observation")} /><label className="check-line"><Checkbox name="shared" /><Label htmlFor="shared" className="check-label">{t("Share summary")}</Label></label><Button type="submit"><Plus size={13} />{t("Record progress")}</Button></form>
           </div>}
         </section>
       </div>
@@ -159,7 +164,7 @@ export function StudentPage({ learnerId }: { learnerId: string }) {
 
     {tab === "attendance" && <section className="panel"><div className="panel-header"><div><div className="panel-title">{t("Attendance history")}</div><p className="panel-subtitle">{t("Every record is per student and shows the fee effect that was applied.")}</p></div></div><div className="table-wrap"><table className="data-table"><thead><tr><th>{t("Date")}</th><th>{t("Session")}</th><th>{t("Teacher")}</th><th>{t("Attendance")}</th><th>{t("Fee effect")}</th></tr></thead><tbody>{data.sessions.map((session) => { const participant = session.participants[0]; return <tr key={session.id}><td>{dateTime(session.startsAt)}</td><td><Link className="text-link" href={`/sessions/${session.id}`}>{session.title}</Link></td><td>{session.teacher.name}</td><td><span className={`badge ${participant?.attendance?.includes("ABSENT") ? "warn" : participant?.attendance === "NOT_MARKED" ? "muted" : ""}`}>{t((participant?.attendance ?? "NOT_MARKED").replaceAll("_", " ").toLowerCase())}</span></td><td>{participant?.feeEffect ?? "—"}</td></tr>; })}</tbody></table></div>{!data.sessions.length && <div className="empty-state"><div className="empty-title">{t("No attendance history yet")}</div></div>}</section>}
 
-    {tab === "homework" && <section className="panel"><div className="panel-header"><div><div className="panel-title">{t("Homework")}</div><p className="panel-subtitle">{t("Completion is tracked separately for each student.")}</p></div></div><div className="record-panel">{data.assignments.map((target) => <div className="record-line" key={target.id}><ClipboardList size={14} /><div><strong>{target.assignment.title}</strong><span>{target.assignment.description ?? t("No instructions")}</span><small>{target.assignment.dueAt ? t("Due {date}", { date: date(target.assignment.dueAt) }) : t("No due date")}</small></div><button className={`badge ${target.status === "COMPLETED" ? "" : "warn"}`} disabled={!data.canManage} onClick={() => void markHomework(target.id, target.status)}>{t(target.status === "COMPLETED" ? "Completed" : "Mark complete")}</button></div>)}{!data.assignments.length && <p className="empty-copy">{t("No homework recorded yet.")}</p>}</div></section>}
+    {tab === "homework" && <section className="panel"><div className="panel-header"><div><div className="panel-title">{t("Homework")}</div><p className="panel-subtitle">{t("Completion is tracked separately for each student.")}</p></div></div><div className="record-panel">{data.assignments.map((target) => <div className="record-line" key={target.id}><ClipboardList size={14} /><div><strong>{target.assignment.title}</strong><span>{target.assignment.description ?? t("No instructions")}</span><small>{target.assignment.dueAt ? t("Due {date}", { date: date(target.assignment.dueAt) }) : t("No due date")}</small></div><Button variant={target.status === "COMPLETED" ? "default" : "ghost"} size="sm" disabled={!data.canManage} onClick={() => void markHomework(target.id, target.status)}>{t(target.status === "COMPLETED" ? "Completed" : "Mark complete")}</Button></div>)}{!data.assignments.length && <p className="empty-copy">{t("No homework recorded yet.")}</p>}</div></section>}
 
     {tab === "progress" && <section className="panel"><div className="panel-header"><div><div className="panel-title">{t("Progress history")}</div><p className="panel-subtitle">{t("Scores are optional and never replaced with a made-up value.")}</p></div></div><div className="record-panel">{data.progress.map((item) => <div className="record-line" key={item.id}><Plus size={14} /><div><strong>{item.subject} · {item.metric ?? t("General progress")}</strong><span>{item.score === null ? t("No score recorded") : `${item.score}%`}</span>{item.note && <small>{item.note}</small>}<small>{item.teacher.name} · {date(item.recordedAt)} · {t(item.visibility === "SHARED" ? "Shared summary" : "Private")}</small></div></div>)}{!data.progress.length && <p className="empty-copy">{t("No progress recorded yet.")}</p>}</div></section>}
 

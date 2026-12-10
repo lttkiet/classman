@@ -2,8 +2,13 @@
 
 import Link from "next/link";
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
-import { CalendarDays, ChevronLeft, ChevronRight, MapPin, Plus, Search, UsersRound, X } from "lucide-react";
+import { CalendarDays, ChevronLeft, ChevronRight, MapPin, Plus, Search, X } from "lucide-react";
 import { Modal } from "@/components/Modal";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select } from "@/components/ui/select";
 import { useLanguage } from "@/components/LanguageProvider";
 
 type Session = {
@@ -48,7 +53,7 @@ export function TimetablePage({ role, userId }: { role: string; userId: string }
       if (!pickerResponse.ok) throw new Error(pickerResult.error ?? "Could not load students.");
       setSessions(sessionResult.data ?? []);
       setPicker(pickerResult.data ?? { groups: [], oneToOne: [] });
-      setTeachers(teamResult.ok ? (teamResult.data ?? []).map((member: { user: Teacher; role: string }) => ({ ...member.user, role: member.role })) : []);
+      setTeachers(teamResponse.ok ? (teamResult.data ?? []).map((member: { user: Teacher; role: string }) => ({ ...member.user, role: member.role })) : []);
       setError("");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not load the timetable.");
@@ -87,29 +92,29 @@ export function TimetablePage({ role, userId }: { role: string; userId: string }
   return <main className="page-content">
     <div className="page-heading">
       <div><div className="eyebrow">{t("Your teaching week")}</div><h1>{t("Timetable")}</h1><p>{t("Class lessons and cross-class study sessions, with dates shown alongside times.")}</p></div>
-      <button className="button-primary" onClick={() => setCreating(true)}><Plus size={15} /> {t("Create session")}</button>
+      <Button onClick={() => setCreating(true)}><Plus size={15} /> {t("Create session")}</Button>
     </div>
-    {error && <div className="auth-error" role="alert" style={{ marginBottom: 14 }}>{t(error)}<button className="button-quiet" onClick={() => setError("")} aria-label={t("Dismiss error")}><X size={13} /></button></div>}
+    {error && <div className="auth-error" role="alert" style={{ marginBottom: 14 }}>{t(error)}<Button variant="ghost" size="sm" onClick={() => setError("")} aria-label={t("Dismiss error")}><X size={13} /></Button></div>}
     <div className="workflow-toolbar">
       <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-        <button className="icon-button" onClick={() => setOffset(offset - (view === "day" ? 1 : 7))} aria-label={t("Previous")}><ChevronLeft size={16} /></button>
-        <button className="icon-button" onClick={() => setOffset(0)} aria-label={t("Today")}><CalendarDays size={15} /></button>
-        <button className="icon-button" onClick={() => setOffset(offset + (view === "day" ? 1 : 7))} aria-label={t("Next")}><ChevronRight size={16} /></button>
+        <Button variant="ghost" size="sm" onClick={() => setOffset(offset - (view === "day" ? 1 : 7))} aria-label={t("Previous")}><ChevronLeft size={16} /></Button>
+        <Button variant="ghost" size="sm" onClick={() => setOffset(0)} aria-label={t("Today")}><CalendarDays size={15} /></Button>
+        <Button variant="ghost" size="sm" onClick={() => setOffset(offset + (view === "day" ? 1 : 7))} aria-label={t("Next")}><ChevronRight size={16} /></Button>
         <strong style={{ marginLeft: 6 }}>{view === "day" ? dateLabel(baseDate) : `${dateLabel(baseDate)} – ${dateLabel(new Date(baseDate.getTime() + 6 * 86400000))}`}</strong>
       </div>
       <div className="segmented-control" role="group" aria-label={t("Timetable view")}>
-        <button aria-pressed={view === "day"} onClick={() => setView("day")}>{t("Day")}</button>
-        <button aria-pressed={view === "week"} onClick={() => setView("week")}>{t("Week")}</button>
+        <Button variant={view === "day" ? "default" : "ghost"} size="sm" onClick={() => setView("day")}>{t("Day")}</Button>
+        <Button variant={view === "week" ? "default" : "ghost"} size="sm" onClick={() => setView("week")}>{t("Week")}</Button>
       </div>
     </div>
-    <div className="workflow-toolbar">
-      <label className="search-field"><Search size={14} /><select aria-label={t("Filter by teacher")} value={teacherFilter} onChange={(event) => setTeacherFilter(event.target.value)}><option value="all">{t("All teachers")}</option>{teachers.map((teacher) => <option key={teacher.id} value={teacher.id}>{teacher.name}</option>)}</select></label>
-      <label className="search-field"><UsersRound size={14} /><select aria-label={t("Filter by class")} value={classFilter} onChange={(event) => setClassFilter(event.target.value)}><option value="all">{t("All classes")}</option>{picker.groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</select></label>
+    <div className="workflow-toolbar timetable-filters">
+      <div className="field"><Label htmlFor="teacher-filter">{t("Filter by teacher")}</Label><Select id="teacher-filter" value={teacherFilter} onChange={(event) => setTeacherFilter(event.target.value)}><option value="all">{t("All teachers")}</option>{teachers.map((teacher) => <option key={teacher.id} value={teacher.id}>{teacher.name}</option>)}</Select></div>
+      <div className="field"><Label htmlFor="class-filter">{t("Filter by class")}</Label><Select id="class-filter" value={classFilter} onChange={(event) => setClassFilter(event.target.value)}><option value="all">{t("All classes")}</option>{picker.groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</Select></div>
     </div>
     {loading ? <div className="panel empty-state"><div className="empty-title">{t("Loading your timetable…")}</div></div>
-      : grouped.length === 0 ? <div className="panel empty-state"><div className="empty-icon"><CalendarDays size={19} /></div><div className="empty-title">{t("Nothing scheduled here")}</div><div className="empty-copy">{t("Create a study session or set a weekly class pattern to fill this day.")}</div><button className="button-primary" onClick={() => setCreating(true)}><Plus size={14} /> {t("Create session")}</button></div>
+      : grouped.length === 0 ? <div className="panel empty-state"><div className="empty-icon"><CalendarDays size={19} /></div><div className="empty-title">{t("Nothing scheduled here")}</div><div className="empty-copy">{t("Create a study session or set a weekly class pattern to fill this day.")}</div><Button><Plus size={14} /> {t("Create session")}</Button></div>
       : <div className="agenda">{grouped.map(([day, items]) => <section key={day} className="panel agenda-day">
-        <div className="panel-header"><div><div className="panel-title">{dateLabel(`${day}T12:00:00Z`)}</div><p className="panel-subtitle">{t("{count} sessions", { count: items.length })}</p></div></div>
+        <div className="panel-header"><div><div className="panel-title">{dateLabel(`${day}T12:00:00Z`)}</div><p className="panel-subtitle">{t(items.length === 1 ? "{count} session" : "{count} sessions", { count: items.length })}</p></div></div>
         <div className="agenda-list">{items.map((session) => <Link key={session.id} href={`/sessions/${session.id}`} className="agenda-row">
           <div className="agenda-time"><strong>{timeLabel(session.startsAt)}</strong><span>{timeLabel(session.endsAt)}</span></div>
           <div className={`agenda-stripe ${session.group ? "class" : "study"}`} />
@@ -178,31 +183,31 @@ function CreateSessionModal({ picker, teachers, manager, userId, onClose, onSave
   }
 
   return <Modal labelledBy="create-session-heading" onClose={onClose}>
-    <header className="modal-head"><div><h2 id="create-session-heading">{t("Create a study session")}</h2><p>{t("Pick students from your classes first, then from any class in the workspace.")}</p></div><button className="modal-close" onClick={onClose} aria-label={t("Close")}><X size={17} /></button></header>
+    <header className="modal-head"><div><h2 id="create-session-heading">{t("Create a study session")}</h2><p>{t("Pick students from your classes first, then from any class in the workspace.")}</p></div><Button variant="ghost" size="sm" onClick={onClose} aria-label={t("Close")}><X size={17} /></Button></header>
     <form className="modal-body" onSubmit={submit}>
       <div className="form-grid">
-        <div className="field full"><label htmlFor="session-title">{t("Session title")} *</label><input id="session-title" value={title} onChange={(event) => setTitle(event.target.value)} placeholder={t("Study session")} required /></div>
-        <div className="field"><label htmlFor="session-date">{t("Date")} *</label><input id="session-date" type="date" value={date} onChange={(event) => setDate(event.target.value)} required /></div>
-        <div className="field"><label htmlFor="session-class">{t("Class (optional)")}</label><select id="session-class" value={groupId} onChange={(event) => setGroupId(event.target.value)}><option value="">{t("No class")}</option>{groups.filter((group) => group.id !== "one-to-one").map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</select></div>
-        <div className="field"><label htmlFor="session-start">{t("Start time")} *</label><input id="session-start" type="time" value={start} onChange={(event) => setStart(event.target.value)} required /></div>
-        <div className="field"><label htmlFor="session-end">{t("End time")} *</label><input id="session-end" type="time" value={end} onChange={(event) => setEnd(event.target.value)} required /></div>
-        <div className="field"><label htmlFor="session-location">{t("Location or link")}</label><input id="session-location" value={location} onChange={(event) => setLocation(event.target.value)} /></div>
-        {manager && <div className="field"><label htmlFor="session-teacher">{t("Responsible teacher")} *</label><select id="session-teacher" value={teacherId} onChange={(event) => setTeacherId(event.target.value)}>{teachers.map((teacher) => <option key={teacher.id} value={teacher.id}>{teacher.name}</option>)}</select></div>}
+        <div className="field full"><Label htmlFor="session-title">{t("Session title")} *</Label><Input id="session-title" value={title} onChange={(event) => setTitle(event.target.value)} placeholder={t("Study session")} required /></div>
+        <div className="field"><Label htmlFor="session-date">{t("Date")} *</Label><Input id="session-date" type="date" value={date} onChange={(event) => setDate(event.target.value)} required /></div>
+        <div className="field"><Label htmlFor="session-class">{t("Class (optional)")}</Label><Select id="session-class" value={groupId} onChange={(event) => setGroupId(event.target.value)}><option value="">{t("No class")}</option>{groups.filter((group) => group.id !== "one-to-one").map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</Select></div>
+        <div className="field"><Label htmlFor="session-start">{t("Start time")} *</Label><Input id="session-start" type="time" value={start} onChange={(event) => setStart(event.target.value)} required /></div>
+        <div className="field"><Label htmlFor="session-end">{t("End time")} *</Label><Input id="session-end" type="time" value={end} onChange={(event) => setEnd(event.target.value)} required /></div>
+        <div className="field"><Label htmlFor="session-location">{t("Location or link")}</Label><Input id="session-location" value={location} onChange={(event) => setLocation(event.target.value)} /></div>
+        {manager && <div className="field"><Label htmlFor="session-teacher">{t("Responsible teacher")} *</Label><Select id="session-teacher" value={teacherId} onChange={(event) => setTeacherId(event.target.value)}>{teachers.map((teacher) => <option key={teacher.id} value={teacher.id}>{teacher.name}</option>)}</Select></div>}
       </div>
-      <div className="picker-head"><div><strong>{t("Students")}</strong><span className="field-hint">{t("{count} selected", { count: selected.length })}</span></div><label className="search-field"><Search size={14} /><input aria-label={t("Search students")} placeholder={t("Search by name…")} value={search} onChange={(event) => setSearch(event.target.value)} /></label></div>
-      <div className="picker-chips">{selected.map((id) => { const student = students.find((item) => item.id === id); return <button type="button" key={id} className="picker-chip" onClick={() => toggle(id)}>{student?.name ?? id}<X size={11} /></button>; })}{selected.length === 0 && <span className="field-hint">{t("No students selected yet.")}</span>}</div>
+      <div className="picker-head"><div><strong>{t("Students")}</strong><span className="field-hint">{t("{count} selected", { count: selected.length })}</span></div><label className="search-field"><Search size={14} /><Input aria-label={t("Search students")} placeholder={t("Search by name…")} value={search} onChange={(event) => setSearch(event.target.value)} /></label></div>
+      <div className="picker-chips">{selected.map((id) => { const student = students.find((item) => item.id === id); return <Button key={id} variant="ghost" size="sm" onClick={() => toggle(id)}>{student?.name ?? id}<X size={11} /></Button>; })}{selected.length === 0 && <span className="field-hint">{t("No students selected yet.")}</span>}</div>
       <div className="student-picker">
         {visibleGroups.map((group) => <section key={group.id} className="picker-group">
           <div className="picker-group-head"><strong>{group.name}</strong><span>{group.isOwn ? t("Your class") : t("Other class")} · {group.students.length}</span></div>
           {group.students.map((student) => <label key={`${group.id}-${student.id}`} className={`picker-student ${selectedSet.has(student.id) ? "selected" : ""}`}>
-            <input type="checkbox" checked={selectedSet.has(student.id)} onChange={() => toggle(student.id)} />
+            <Checkbox id={`student-${student.id}`} checked={selectedSet.has(student.id)} onCheckedChange={() => toggle(student.id)} />
             <span><strong>{student.name}</strong><small>{student.className}{group.isOwn ? "" : ` · ${t("Name and class only")}`}</small></span>
           </label>)}
         </section>)}
         {!visibleGroups.length && <p className="empty-copy">{t("No students match this search.")}</p>}
       </div>
       {error && <p className="form-error" role="alert">{t(error)}</p>}
-      <div className="modal-actions"><button type="button" className="button-secondary" onClick={onClose}>{t("Cancel")}</button><button className="button-primary" disabled={busy || !date || !start || !end}>{busy ? t("Saving…") : t("Create session")}</button></div>
+      <div className="modal-actions"><Button variant="ghost" size="sm" type="button" onClick={onClose}>{t("Cancel")}</Button><Button disabled={busy || !date || !start || !end}>{busy ? t("Saving…") : t("Create session")}</Button></div>
     </form>
   </Modal>;
 }

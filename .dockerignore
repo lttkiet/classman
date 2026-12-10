@@ -1,0 +1,17 @@
+node_modules/
+.next/
+out/
+build/
+.env
+.env.local
+.git/
+.gitignore
+Dockerfile
+.dockerignore
+docker-compose.yml
+README.md
+pr_description.txt
+coverage/
+*.tsbuildinfo
+.prisma/
+npm-debug.log*

@@ -3,6 +3,10 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { Check, Copy, Mail, RefreshCw, Settings2, ShieldCheck, Trash2, UserPlus, X } from "lucide-react";
 import { useLanguage } from "@/components/LanguageProvider";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Select } from "@/components/ui/select";
+import { Label } from "@/components/ui/label";
 
 type Membership = { id: string; role: string; user: { id: string; name: string; email: string } };
 type Invitation = {
@@ -163,8 +167,8 @@ export function SettingsPage({ role }: { role: string }) {
 
   return <main className="page-content">
     <div className="page-heading"><div><div className="eyebrow">{t("Workspace")}</div><h1>{t("Settings")}</h1><p>{t("Centre details, team roles, and invitations. A solo workspace can grow into a team without moving data.")}</p></div><Settings2 size={20} color="var(--green)" /></div>
-    {error && <div className="auth-error" role="alert">{t(error)}<button className="button-quiet" onClick={() => setError("")} aria-label={t("Dismiss error")}><X size={13} /></button></div>}
-    {notice && <div className="transfer-notice" role="status"><Check size={14} />{t(notice)}{inviteUrl && <button className="button-quiet" onClick={() => void copyInvite()}><Copy size={12} />{t("Copy link")}</button>}</div>}
+    {error && <div className="auth-error" role="alert">{t(error)}<Button variant="ghost" size="sm" onClick={() => setError("")} aria-label={t("Dismiss error")}><X size={13} /></Button></div>}
+    {notice && <div className="transfer-notice" role="status"><Check size={14} />{t(notice)}{inviteUrl && <Button variant="ghost" size="sm" onClick={() => void copyInvite()}><Copy size={12} />{t("Copy link")}</Button>}</div>}
     {inviteUrl && <div className="panel invite-link"><code>{inviteUrl}</code></div>}
 
     <div className="settings-layout">
@@ -172,25 +176,25 @@ export function SettingsPage({ role }: { role: string }) {
         <div className="panel-header"><div><div className="panel-title">{t("Centre details")}</div><p className="panel-subtitle">{t("These details appear across schedules, fees, and messages.")}</p></div></div>
         <form className="message-form" onSubmit={(event) => void saveCenter(event)}>
           <div className="form-grid">
-            <div className="field full"><label htmlFor="center-name">{t("Centre name")} *</label><input id="center-name" value={name} onChange={(event) => setName(event.target.value)} required disabled={!manager} /></div>
-            <div className="field"><label htmlFor="center-mode">{t("Operating mode")}</label><select id="center-mode" value={mode} onChange={(event) => setMode(event.target.value)} disabled={!manager}><option value="SOLO">{t("Solo teacher")}</option><option value="TEAM">{t("Teaching team")}</option><option value="MANAGED">{t("Managed centre")}</option></select></div>
-            <div className="field"><label htmlFor="center-timezone">{t("Timezone")}</label><input id="center-timezone" value={timezone} onChange={(event) => setTimezone(event.target.value)} disabled={!manager} /></div>
-            <div className="field"><label htmlFor="center-currency">{t("Currency")}</label><input id="center-currency" value={currency} maxLength={3} onChange={(event) => setCurrency(event.target.value.toUpperCase())} disabled={!manager} /></div>
-            <div className="field"><label htmlFor="center-locale">{t("Language")}</label><select id="center-locale" value={locale} onChange={(event) => setLocale(event.target.value)} disabled={!manager}><option value="en">{t("English")}</option><option value="vi">{t("Vietnamese")}</option></select></div>
+            <div className="field full"><Label htmlFor="center-name">{t("Centre name")} *</Label><Input id="center-name" value={name} onChange={(event) => setName(event.target.value)} required disabled={!manager} /></div>
+            <div className="field"><Label htmlFor="center-mode">{t("Operating mode")}</Label><Select id="center-mode" value={mode} onChange={(event) => setMode(event.target.value)} disabled={!manager}><option value="SOLO">{t("Solo teacher")}</option><option value="TEAM">{t("Teaching team")}</option><option value="MANAGED">{t("Managed centre")}</option></Select></div>
+            <div className="field"><Label htmlFor="center-timezone">{t("Timezone")}</Label><Input id="center-timezone" value={timezone} onChange={(event) => setTimezone(event.target.value)} disabled={!manager} /></div>
+            <div className="field"><Label htmlFor="center-currency">{t("Currency")}</Label><Input id="center-currency" value={currency} maxLength={3} onChange={(event) => setCurrency(event.target.value.toUpperCase())} disabled={!manager} /></div>
+            <div className="field"><Label htmlFor="center-locale">{t("Language")}</Label><Select id="center-locale" value={locale} onChange={(event) => setLocale(event.target.value)} disabled={!manager}><option value="en">{t("English")}</option><option value="vi">{t("Vietnamese")}</option></Select></div>
           </div>
-          {manager && <div className="modal-actions"><button className="button-primary" disabled={busy}>{busy ? t("Saving…") : t("Save settings")}</button></div>}
+          {manager && <div className="form-actions"><Button disabled={busy}>{busy ? t("Saving…") : t("Save settings")}</Button></div>}
         </form>
       </section>
 
       <section className="panel">
-        <div className="panel-header"><div><div className="panel-title">{t("Team")}</div><p className="panel-subtitle">{t("Owners and managers see all records. Teachers see their own students and classes.")}</p></div><span className="badge">{members.length} {t("members")}</span></div>
+        <div className="panel-header"><div><div className="panel-title">{t("Team")}</div><p className="panel-subtitle">{t("Owners and managers see all records. Teachers see their own students and classes.")}</p></div><span className="badge">{t(members.length === 1 ? "{count} member" : "{count} members", { count: members.length })}</span></div>
         <div className="record-panel">
           {members.map((member) => <div className="team-row" key={member.id} style={{ paddingLeft: 18, paddingRight: 18 }}>
             <div className="profile-avatar">{initials(member.user.name)}</div>
             <div className="team-info"><strong>{member.user.name}</strong><span>{member.user.email}</span></div>
             {member.role === "OWNER" ? <span className="badge">{t("Owner")}</span> : manager ? <>
-              <select aria-label={t("Role for {name}", { name: member.user.name })} value={member.role} onChange={(event) => void changeRole(member.user.id, event.target.value)}><option value="MANAGER">{t("Manager")}</option><option value="TEACHER">{t("Teacher")}</option></select>
-              <button className="table-action" aria-label={t("Remove {name}", { name: member.user.name })} onClick={() => void removeMember(member.user.id, member.user.name)}><Trash2 size={13} /></button>
+              <Select aria-label={t("Role for {name}", { name: member.user.name })} value={member.role} onChange={(event) => void changeRole(member.user.id, event.target.value)}><option value="MANAGER">{t("Manager")}</option><option value="TEACHER">{t("Teacher")}</option></Select>
+              <Button variant="ghost" size="sm" aria-label={t("Remove {name}", { name: member.user.name })} onClick={() => void removeMember(member.user.id, member.user.name)}><Trash2 size={13} /></Button>
             </> : <span className="badge muted">{t(member.role.toLowerCase())}</span>}
           </div>)}
         </div>
@@ -202,10 +206,10 @@ export function SettingsPage({ role }: { role: string }) {
           <div className="panel-header"><div><div className="panel-title">{t("Invite a colleague")}</div><p className="panel-subtitle">{t("The link expires in seven days. If email fails, copy the link and send it directly.")}</p></div><UserPlus size={17} color="var(--green)" /></div>
           <form className="message-form" onSubmit={(event) => void invite(event)}>
             <div className="form-grid">
-              <div className="field"><label htmlFor="invite-email">{t("Email address")} *</label><input id="invite-email" type="email" value={email} onChange={(event) => setEmail(event.target.value)} required placeholder={t("colleague@example.com")} /></div>
-              <div className="field"><label htmlFor="invite-role">{t("Role")}</label><select id="invite-role" value={inviteRole} onChange={(event) => setInviteRole(event.target.value)}><option value="TEACHER">{t("Teacher")}</option><option value="MANAGER">{t("Manager")}</option></select></div>
+              <div className="field"><Label htmlFor="invite-email">{t("Email address")} *</Label><Input id="invite-email" type="email" value={email} onChange={(event) => setEmail(event.target.value)} required placeholder={t("colleague@example.com")} /></div>
+              <div className="field"><Label htmlFor="invite-role">{t("Role")}</Label><Select id="invite-role" value={inviteRole} onChange={(event) => setInviteRole(event.target.value)}><option value="TEACHER">{t("Teacher")}</option><option value="MANAGER">{t("Manager")}</option></Select></div>
             </div>
-            <div className="modal-actions"><button className="button-primary" disabled={busy}><Mail size={14} />{busy ? t("Sending…") : t("Create invitation")}</button></div>
+            <div className="form-actions"><Button className="button-primary" disabled={busy}><Mail size={14} />{busy ? t("Sending…") : t("Create invitation")}</Button></div>
           </form>
         </section>
 
@@ -215,7 +219,7 @@ export function SettingsPage({ role }: { role: string }) {
             {invitations.map((invitation) => <div className="invite-row" key={invitation.id}>
               <div className="team-info"><strong>{invitation.email}</strong><span>{t(invitation.role.toLowerCase())} · {t("Invited by {name}", { name: invitation.invitedBy })} · {date(invitation.createdAt)}</span></div>
               <span className={`badge ${invitation.status === "PENDING" ? "" : invitation.status === "ACCEPTED" ? "muted" : "warn"}`}>{t(invitation.status.toLowerCase())}</span>
-              {invitation.status !== "ACCEPTED" && invitation.status !== "REVOKED" && <div className="lesson-actions"><button className="table-action" disabled={busy} onClick={() => void resend(invitation.id)}><RefreshCw size={13} />{t("Resend")}</button><button className="table-action" disabled={busy} onClick={() => void revoke(invitation.id)}><X size={13} />{t("Revoke")}</button></div>}
+              {invitation.status !== "ACCEPTED" && invitation.status !== "REVOKED" && <div className="lesson-actions"><Button variant="ghost" size="sm" disabled={busy} onClick={() => void resend(invitation.id)}><RefreshCw size={13} />{t("Resend")}</Button><Button variant="ghost" size="sm" disabled={busy} onClick={() => void revoke(invitation.id)}><X size={13} />{t("Revoke")}</Button></div>}
             </div>)}
             {!invitations.length && <p className="empty-copy" style={{ padding: 18 }}>{t("No invitations yet.")}</p>}
           </div>

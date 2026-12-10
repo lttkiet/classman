@@ -7,6 +7,12 @@ import {
   Plus, Send, UserCheck, X,
 } from "lucide-react";
 import { useLanguage } from "@/components/LanguageProvider";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
 
 type Attendance = "NOT_MARKED" | "PRESENT" | "LATE" | "ABSENT_WITH_NOTICE" | "ABSENT_WITHOUT_NOTICE" | "CENTRE_CANCELLED" | "EXCUSED" | "ABSENT";
 type Participant = {
@@ -238,16 +244,16 @@ export function LessonWorkspace({ sessionId }: { sessionId: string }) {
       </div>
       <div className="lesson-actions">
         <Link href={`/messages?session=${session.id}`} className="button-secondary"><MessageSquare size={14} /> {t("Parent update")}</Link>
-        {session.canEdit && session.status !== "COMPLETED" && <button className="button-secondary" onClick={() => void complete()} disabled={busy}><Check size={14} /> {t("Complete session")}</button>}
+        {session.canEdit && session.status !== "COMPLETED" && <Button variant="ghost" size="sm" onClick={() => void complete()} disabled={busy}><Check size={14} /> {t("Complete session")}</Button>}
       </div>
     </div>
-    {error && <div className="auth-error" role="alert">{t(error)}<button className="button-quiet" onClick={() => setError("")}><X size={13} /></button></div>}
+    {error && <div className="auth-error" role="alert">{t(error)}<Button variant="ghost" size="sm" onClick={() => setError("")}><X size={13} /></Button></div>}
     {notice && <div className="transfer-notice" role="status"><Check size={14} />{t(notice)}</div>}
     {session.cancelledReason && <div className="transfer-notice" role="status">{t("Cancelled: {reason}", { reason: session.cancelledReason })}</div>}
 
     <div className="lesson-grid">
       <section className="panel">
-        <div className="panel-header"><div><div className="panel-title">{t("Roster and attendance")}</div><p className="panel-subtitle">{t("Attendance is saved per student. The fee effect is shown before saving.")}</p></div><label className="centre-cancel"><input type="checkbox" checked={centreCancelled} onChange={(event) => { setCentreCancelled(event.target.checked); setDirty(true); }} />{t("Centre cancelled")}</label></div>
+        <div className="panel-header"><div><div className="panel-title">{t("Roster and attendance")}</div><p className="panel-subtitle">{t("Attendance is saved per student. The fee effect is shown before saving.")}</p></div><label className="centre-cancel"><Checkbox id="centre-cancel" checked={centreCancelled} onCheckedChange={(checked) => { setCentreCancelled(checked); setDirty(true); }} /><Label htmlFor="centre-cancel" className="check-label">{t("Centre cancelled")}</Label></label></div>
         <div className="attendance-list">
           {session.participants.length === 0 && <div className="empty-state"><div className="empty-title">{t("No students in this session yet")}</div><div className="empty-copy">{t("Edit the session roster from the timetable.")}</div></div>}
           {session.participants.map((participant) => {
@@ -255,7 +261,7 @@ export function LessonWorkspace({ sessionId }: { sessionId: string }) {
             return <article className={`attendance-card ${choice?.attendance && choice.attendance !== "NOT_MARKED" ? "marked" : ""}`} key={participant.id}>
               <div className="attendance-person"><div className="person-avatar">{participant.learner.name.split(" ").map((part) => part[0]).join("").slice(0, 2)}</div><div><strong>{participant.learner.name}</strong><span>{participant.feeEffect ?? t("Not marked yet")}</span></div></div>
               <div className="attendance-buttons" role="group" aria-label={t("Attendance for {name}", { name: participant.learner.name })}>
-                {statuses.map((status) => <button key={status.value} type="button" className={choice?.attendance === status.value ? "active" : ""} aria-pressed={choice?.attendance === status.value} onClick={() => setChoice(participant.learnerId, status.value)}><b>{status.short}</b><span>{t(status.label)}</span></button>)}
+                {statuses.map((status) => <Button key={status.value} variant={choice?.attendance === status.value ? "default" : "ghost"} size="sm" onClick={() => setChoice(participant.learnerId, status.value)}><b>{status.short}</b><span>{t(status.label)}</span></Button>)}
               </div>
               <div className="attendance-preview">{preview(participant.learnerId)}{(creditsByLearner[participant.learnerId] ?? 0) > 0 && packageFor(participant.learnerId) ? ` · ${t("{count} credits", { count: creditsByLearner[participant.learnerId] })}` : ""}</div>
             </article>;
@@ -263,7 +269,7 @@ export function LessonWorkspace({ sessionId }: { sessionId: string }) {
         </div>
         <div className="attendance-save">
           <span className="field-hint">{session.isManager ? t("Managers can override any fee effect.") : t("Only the fee controller can override a fee effect.")}</span>
-          <button className="button-primary" disabled={busy || !session.canEdit} onClick={() => void saveAttendance()}>{busy ? t("Saving…") : t("Save attendance")}</button>
+          <Button disabled={busy || !session.canEdit} onClick={() => void saveAttendance()}>{busy ? t("Saving…") : t("Save attendance")}</Button>
         </div>
       </section>
 
@@ -271,30 +277,30 @@ export function LessonWorkspace({ sessionId }: { sessionId: string }) {
         <section className="panel">
           <div className="panel-header"><div><div className="panel-title">{t("Substitute cover")}</div><p className="panel-subtitle">{t("Cover applies to this session only.")}</p></div></div>
           <div className="cover-list">{session.covers.map((cover) => <div className="cover-row" key={cover.id}><span>{cover.teacher.name}</span><span className="badge">{t("Substitute")}</span></div>)}{!session.covers.length && <p className="panel-subtitle" style={{ padding: "0 18px 12px" }}>{t("No substitute assigned.")}</p>}</div>
-          {session.canEdit && <form className="cover-form" onSubmit={(event) => void assignCover(event)}><select aria-label={t("Choose substitute")} value={coverId} onChange={(event) => setCoverId(event.target.value)}><option value="">{t("Assign a substitute…")}</option>{teachers.filter((teacher) => teacher.id !== session.teacher.id).map((teacher) => <option key={teacher.id} value={teacher.id}>{teacher.name}</option>)}</select><button className="button-secondary" disabled={!coverId}><Plus size={13} />{t("Assign")}</button></form>}
+          {session.canEdit && <form className="cover-form" onSubmit={(event) => void assignCover(event)}><Select aria-label={t("Choose substitute")} value={coverId} onChange={(event) => setCoverId(event.target.value)}><option value="">{t("Assign a substitute…")}</option>{teachers.filter((teacher) => teacher.id !== session.teacher.id).map((teacher) => <option key={teacher.id} value={teacher.id}>{teacher.name}</option>)}</Select><Button variant="ghost" size="sm" disabled={!coverId}><Plus size={13} />{t("Assign")}</Button></form>}
         </section>
 
         <section className="panel lesson-records">
           <div className="segmented-control" role="tablist" aria-label={t("Lesson records")}>
-            {(["materials", "homework", "notes", "progress"] as const).map((value) => <button key={value} role="tab" aria-selected={tab === value} onClick={() => setTab(value)}>{t(value === "materials" ? "Materials" : value === "homework" ? "Homework" : value === "notes" ? "Notes" : "Progress")}</button>)}
+            {(["materials", "homework", "notes", "progress"] as const).map((value) => <Button key={value} variant={tab === value ? "default" : "ghost"} size="sm" onClick={() => setTab(value)}>{t(value === "materials" ? "Materials" : value === "homework" ? "Homework" : value === "notes" ? "Notes" : "Progress")}</Button>)}
           </div>
           {tab === "materials" && <div className="record-panel">
-            <form className="inline-form" onSubmit={(event) => void addMaterial(event)}><input name="title" placeholder={t("Material title")} required /><input name="url" type="url" placeholder={t("Link (optional)")} /><button className="button-secondary" disabled={!session.canEdit}><Plus size={13} />{t("Add")}</button></form>
+            <form className="inline-form" onSubmit={(event) => void addMaterial(event)}><div className="field"><Label htmlFor="material-title">{t("Material title")}</Label><Input id="material-title" name="title" placeholder={t("Material title")} required /></div><div className="field"><Label htmlFor="material-url">{t("Link (optional)")}</Label><Input id="material-url" name="url" type="url" placeholder={t("Link (optional)")} /></div><Button variant="ghost" size="sm" disabled={!session.canEdit}><Plus size={13} />{t("Add")}</Button></form>
             {session.materials.map((material) => <div className="record-line" key={material.id}><FileText size={14} /><div><strong>{material.title}</strong>{material.url && <a href={material.url} target="_blank" rel="noreferrer">{material.url}</a>}</div></div>)}
             {!session.materials.length && <p className="empty-copy">{t("No materials attached to this session yet.")}</p>}
           </div>}
           {tab === "homework" && <div className="record-panel">
-            <form className="inline-form" onSubmit={(event) => void addHomework(event)}><input name="title" placeholder={t("Homework title")} required /><input name="dueAt" type="datetime-local" /><textarea name="description" placeholder={t("Instructions")} /><button className="button-secondary" disabled={!session.canEdit}><Plus size={13} />{t("Assign to roster")}</button></form>
-            {session.assignments.map((target) => <div className="record-line" key={target.id}><ClipboardList size={14} /><div><strong>{target.assignment.title}</strong><span>{target.learner.name} · {target.assignment.dueAt ? dt(target.assignment.dueAt) : t("No due date")}</span></div><button className={`badge ${target.status === "COMPLETED" ? "" : "warn"}`} onClick={() => void toggleHomework(target.id, target.status)}>{t(target.status === "COMPLETED" ? "Completed" : "Mark complete")}</button></div>)}
+            <form className="inline-form" onSubmit={(event) => void addHomework(event)}><div className="field"><Label htmlFor="homework-title">{t("Homework title")}</Label><Input id="homework-title" name="title" placeholder={t("Homework title")} required /></div><div className="field"><Label htmlFor="homework-due">{t("Due date")}</Label><Input id="homework-due" name="dueAt" type="datetime-local" /></div><div className="field"><Label htmlFor="homework-description">{t("Instructions")}</Label><Textarea id="homework-description" name="description" placeholder={t("Instructions")} /></div><Button variant="ghost" size="sm" disabled={!session.canEdit}><Plus size={13} />{t("Assign to roster")}</Button></form>
+            {session.assignments.map((target) => <div className="record-line" key={target.id}><ClipboardList size={14} /><div><strong>{target.assignment.title}</strong><span>{target.learner.name} · {target.assignment.dueAt ? dt(target.assignment.dueAt) : t("No due date")}</span></div><Button variant={target.status === "COMPLETED" ? "default" : "ghost"} size="sm" onClick={() => void toggleHomework(target.id, target.status)}>{t(target.status === "COMPLETED" ? "Completed" : "Mark complete")}</Button></div>)}
             {!session.assignments.length && <p className="empty-copy">{t("No homework for this roster yet.")}</p>}
           </div>}
           {tab === "notes" && <div className="record-panel">
-            <form className="inline-form" onSubmit={(event) => void addNote(event)}><select name="learnerId" required>{session.participants.map((participant) => <option key={participant.learnerId} value={participant.learnerId}>{participant.learner.name}</option>)}</select><input name="title" placeholder={t("Note title")} required /><textarea name="content" placeholder={t("What happened, and what comes next?")} required /><label className="check-line"><input name="shared" type="checkbox" />{t("Share a summary with teachers of this student")}</label><button className="button-secondary" disabled={!session.canEdit}><Plus size={13} />{t("Add note")}</button></form>
+            <form className="inline-form" onSubmit={(event) => void addNote(event)}><div className="field"><Label htmlFor="note-learner">{t("Student")}</Label><Select id="note-learner" name="learnerId" required>{session.participants.map((participant) => <option key={participant.learnerId} value={participant.learnerId}>{participant.learner.name}</option>)}</Select></div><div className="field"><Label htmlFor="note-title">{t("Note title")}</Label><Input id="note-title" name="title" placeholder={t("Note title")} required /></div><div className="field full"><Label htmlFor="note-content">{t("What happened, and what comes next?")}</Label><Textarea id="note-content" name="content" placeholder={t("What happened, and what comes next?")} required /></div><label className="check-line"><Checkbox id="note-shared" name="shared" /><Label htmlFor="note-shared" className="check-label">{t("Share a summary with teachers of this student")}</Label></label><Button variant="ghost" size="sm" disabled={!session.canEdit}><Plus size={13} />{t("Add note")}</Button></form>
             {session.notes.map((note) => <div className="record-line" key={note.id}><BookOpen size={14} /><div><strong>{note.title} · {note.learner.name}</strong><span>{note.content}</span><small>{note.teacher.name} · {t(note.visibility === "SHARED" ? "Shared summary" : "Private note")}</small></div></div>)}
             {!session.notes.length && <p className="empty-copy">{t("No notes recorded in this session yet.")}</p>}
           </div>}
           {tab === "progress" && <div className="record-panel">
-            <form className="inline-form" onSubmit={(event) => void addProgress(event)}><select name="learnerId" required>{session.participants.map((participant) => <option key={participant.learnerId} value={participant.learnerId}>{participant.learner.name}</option>)}</select><input name="subject" placeholder={t("Subject")} required /><input name="metric" placeholder={t("Skill or focus")} /><input name="score" type="number" min="0" max="100" placeholder={t("Score (optional)")} /><textarea name="note" placeholder={t("Observation")} /><label className="check-line"><input name="shared" type="checkbox" />{t("Share this progress summary")}</label><button className="button-secondary" disabled={!session.canEdit}><Plus size={13} />{t("Record progress")}</button></form>
+            <form className="inline-form" onSubmit={(event) => void addProgress(event)}><div className="field"><Label htmlFor="progress-learner">{t("Student")}</Label><Select id="progress-learner" name="learnerId" required>{session.participants.map((participant) => <option key={participant.learnerId} value={participant.learnerId}>{participant.learner.name}</option>)}</Select></div><div className="field"><Label htmlFor="progress-subject">{t("Subject")}</Label><Input id="progress-subject" name="subject" placeholder={t("Subject")} required /></div><div className="field"><Label htmlFor="progress-metric">{t("Skill or focus")}</Label><Input id="progress-metric" name="metric" placeholder={t("Skill or focus")} /></div><div className="field"><Label htmlFor="progress-score">{t("Score (optional)")}</Label><Input id="progress-score" name="score" type="number" min="0" max="100" placeholder={t("Score (optional)")} /></div><div className="field full"><Label htmlFor="progress-note">{t("Observation")}</Label><Textarea id="progress-note" name="note" placeholder={t("Observation")} /></div><label className="check-line"><Checkbox id="progress-shared" name="shared" /><Label htmlFor="progress-shared" className="check-label">{t("Share this progress summary")}</Label></label><Button variant="ghost" size="sm" disabled={!session.canEdit}><Plus size={13} />{t("Record progress")}</Button></form>
             {session.progress.map((item) => <div className="record-line" key={item.id}><Send size={14} /><div><strong>{item.learner.name} · {item.subject}</strong><span>{item.metric ?? t("General progress")} · {item.score === null ? t("No score recorded") : `${item.score}%`}</span>{item.note && <small>{item.note}</small>}</div></div>)}
             {!session.progress.length && <p className="empty-copy">{t("No progress recorded in this session yet.")}</p>}
           </div>}

@@ -4,6 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState } 
 import { useRouter } from "next/navigation";
 import { translate } from "@/lib/i18n";
 import type { Language } from "@/lib/i18n";
+import { Select } from "@/components/ui/select";
 
 type LanguageContextValue = { language: Language; setLanguage: (language: Language) => void; t: (text: string, values?: Record<string, string | number>) => string };
 const LanguageContext = createContext<LanguageContextValue | null>(null);
@@ -37,5 +38,5 @@ export function useLanguage() {
 export function LanguageSelect() {
   const { language, setLanguage, t } = useLanguage();
   const router = useRouter();
-  return <label className="language-select"><span>{t("Language")}</span><select aria-label={t("Language")} value={language} onChange={(event) => { setLanguage(event.target.value as Language); router.refresh(); }}><option value="en">English</option><option value="vi">Tiếng Việt</option></select></label>;
+  return <label className="language-select"><span>{t("Language")}</span><Select value={language} onValueChange={(value) => { setLanguage(value as Language); router.refresh(); }}><option value="en">English</option><option value="vi">Tiếng Việt</option></Select></label>;
 }

@@ -201,7 +201,10 @@ export default async function DashboardPage() {
               </div>
             </div>
             <div className="stat-value">{isMoney ? money(Number(value)) : value}</div>
-            <div className="stat-foot">{hint}</div>
+            <div className="stat-foot">
+              {hint}
+              <ArrowUpRight size={12} aria-hidden="true" />
+            </div>
           </Link>
         ))}
       </section>
