@@ -13,6 +13,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Badge } from "@/components/ui/badge";
 
 type Attendance = "NOT_MARKED" | "PRESENT" | "LATE" | "ABSENT_WITH_NOTICE" | "ABSENT_WITHOUT_NOTICE" | "CENTRE_CANCELLED" | "EXCUSED" | "ABSENT";
 type Participant = {
@@ -240,10 +242,10 @@ export function LessonWorkspace({ sessionId }: { sessionId: string }) {
         <Link href="/timetable" className="text-link lesson-back"><ArrowLeft size={13} /> {t("Timetable")}</Link>
         <div className="eyebrow">{session.group?.subject ?? t("Study session")} · {session.group?.name ?? t("Cross-class session")}</div>
         <h1>{session.title}</h1>
-        <div className="lesson-meta"><span><Clock3 size={13} /> {dt(session.startsAt)}–{new Intl.DateTimeFormat("en", { hour: "numeric", minute: "2-digit", timeZone: "Asia/Ho_Chi_Minh" }).format(new Date(session.endsAt))}</span>{session.location && <span><MapPin size={13} />{session.location}</span>}<span><UserCheck size={13} />{session.teacher.name}</span><span className={`badge ${session.status === "CANCELLED" ? "warn" : session.status === "COMPLETED" ? "" : "muted"}`}>{t(session.status.toLowerCase())}</span></div>
+        <div className="lesson-meta"><span><Clock3 size={13} /> {dt(session.startsAt)}–{new Intl.DateTimeFormat("en", { hour: "numeric", minute: "2-digit", timeZone: "Asia/Ho_Chi_Minh" }).format(new Date(session.endsAt))}</span>{session.location && <span><MapPin size={13} />{session.location}</span>}<span><UserCheck size={13} />{session.teacher.name}</span><Badge variant={session.status === "CANCELLED" ? "destructive" : session.status === "COMPLETED" ? "default" : "secondary"}>{t(session.status.toLowerCase())}</Badge></div>
       </div>
       <div className="lesson-actions">
-        <Link href={`/messages?session=${session.id}`} className="button-secondary"><MessageSquare size={14} /> {t("Parent update")}</Link>
+        <Button asChild variant="secondary" className="button-secondary"><Link href={`/messages?session=${session.id}`}><MessageSquare size={14} /> {t("Parent update")}</Link></Button>
         {session.canEdit && session.status !== "COMPLETED" && <Button variant="ghost" size="sm" onClick={() => void complete()} disabled={busy}><Check size={14} /> {t("Complete session")}</Button>}
       </div>
     </div>
@@ -276,14 +278,16 @@ export function LessonWorkspace({ sessionId }: { sessionId: string }) {
       <div className="lesson-side">
         <section className="panel">
           <div className="panel-header"><div><div className="panel-title">{t("Substitute cover")}</div><p className="panel-subtitle">{t("Cover applies to this session only.")}</p></div></div>
-          <div className="cover-list">{session.covers.map((cover) => <div className="cover-row" key={cover.id}><span>{cover.teacher.name}</span><span className="badge">{t("Substitute")}</span></div>)}{!session.covers.length && <p className="panel-subtitle" style={{ padding: "0 18px 12px" }}>{t("No substitute assigned.")}</p>}</div>
+          <div className="cover-list">{session.covers.map((cover) => <div className="cover-row" key={cover.id}><span>{cover.teacher.name}</span><Badge>{t("Substitute")}</Badge></div>)}{!session.covers.length && <p className="panel-subtitle" style={{ padding: "0 18px 12px" }}>{t("No substitute assigned.")}</p>}</div>
           {session.canEdit && <form className="cover-form" onSubmit={(event) => void assignCover(event)}><Select aria-label={t("Choose substitute")} value={coverId} onChange={(event) => setCoverId(event.target.value)}><option value="">{t("Assign a substitute…")}</option>{teachers.filter((teacher) => teacher.id !== session.teacher.id).map((teacher) => <option key={teacher.id} value={teacher.id}>{teacher.name}</option>)}</Select><Button variant="ghost" size="sm" disabled={!coverId}><Plus size={13} />{t("Assign")}</Button></form>}
         </section>
 
         <section className="panel lesson-records">
-          <div className="segmented-control" role="tablist" aria-label={t("Lesson records")}>
-            {(["materials", "homework", "notes", "progress"] as const).map((value) => <Button key={value} variant={tab === value ? "default" : "ghost"} size="sm" onClick={() => setTab(value)}>{t(value === "materials" ? "Materials" : value === "homework" ? "Homework" : value === "notes" ? "Notes" : "Progress")}</Button>)}
-          </div>
+          <Tabs value={tab} onValueChange={(value) => setTab(value as typeof tab)}>
+            <TabsList className="segmented-control" aria-label={t("Lesson records")}>
+              {(["materials", "homework", "notes", "progress"] as const).map((value) => <TabsTrigger key={value} value={value}>{t(value === "materials" ? "Materials" : value === "homework" ? "Homework" : value === "notes" ? "Notes" : "Progress")}</TabsTrigger>)}
+            </TabsList>
+            <TabsContent value={tab}>
           {tab === "materials" && <div className="record-panel">
             <form className="inline-form" onSubmit={(event) => void addMaterial(event)}><div className="field"><Label htmlFor="material-title">{t("Material title")}</Label><Input id="material-title" name="title" placeholder={t("Material title")} required /></div><div className="field"><Label htmlFor="material-url">{t("Link (optional)")}</Label><Input id="material-url" name="url" type="url" placeholder={t("Link (optional)")} /></div><Button variant="ghost" size="sm" disabled={!session.canEdit}><Plus size={13} />{t("Add")}</Button></form>
             {session.materials.map((material) => <div className="record-line" key={material.id}><FileText size={14} /><div><strong>{material.title}</strong>{material.url && <a href={material.url} target="_blank" rel="noreferrer">{material.url}</a>}</div></div>)}
@@ -304,6 +308,8 @@ export function LessonWorkspace({ sessionId }: { sessionId: string }) {
             {session.progress.map((item) => <div className="record-line" key={item.id}><Send size={14} /><div><strong>{item.learner.name} · {item.subject}</strong><span>{item.metric ?? t("General progress")} · {item.score === null ? t("No score recorded") : `${item.score}%`}</span>{item.note && <small>{item.note}</small>}</div></div>)}
             {!session.progress.length && <p className="empty-copy">{t("No progress recorded in this session yet.")}</p>}
           </div>}
+            </TabsContent>
+          </Tabs>
         </section>
       </div>
     </div>

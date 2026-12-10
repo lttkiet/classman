@@ -3,10 +3,12 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { Check, Copy, Mail, RefreshCw, Settings2, ShieldCheck, Trash2, UserPlus, X } from "lucide-react";
 import { useLanguage } from "@/components/LanguageProvider";
+import { useConfirmDialog } from "@/components/ui/confirm-provider";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Label } from "@/components/ui/label";
+import { Badge } from "@/components/ui/badge";
 
 type Membership = { id: string; role: string; user: { id: string; name: string; email: string } };
 type Invitation = {
@@ -19,6 +21,7 @@ const initials = (name: string) => name.split(" ").map((part) => part[0]).join("
 
 export function SettingsPage({ role }: { role: string }) {
   const { t } = useLanguage();
+  const { confirm } = useConfirmDialog();
   const manager = role === "OWNER" || role === "MANAGER";
   const [members, setMembers] = useState<Membership[]>([]);
   const [invitations, setInvitations] = useState<Invitation[]>([]);
@@ -149,7 +152,7 @@ export function SettingsPage({ role }: { role: string }) {
   }
 
   async function removeMember(userId: string, memberName: string) {
-    if (!window.confirm(t("Remove {name} from the centre?", { name: memberName }))) return;
+    if (!(await confirm({ description: t("Remove {name} from the centre?", { name: memberName }), confirmLabel: t("Remove") }))) return;
     const response = await fetch(`/api/v1/team/${userId}`, { method: "DELETE" });
     const result = response.status === 204 ? {} : await response.json();
     if (!response.ok) setError(result.error ?? "Could not remove this team member."); else { setNotice(t("Team member removed.")); await load(); }
@@ -187,15 +190,15 @@ export function SettingsPage({ role }: { role: string }) {
       </section>
 
       <section className="panel">
-        <div className="panel-header"><div><div className="panel-title">{t("Team")}</div><p className="panel-subtitle">{t("Owners and managers see all records. Teachers see their own students and classes.")}</p></div><span className="badge">{t(members.length === 1 ? "{count} member" : "{count} members", { count: members.length })}</span></div>
+        <div className="panel-header"><div><div className="panel-title">{t("Team")}</div><p className="panel-subtitle">{t("Owners and managers see all records. Teachers see their own students and classes.")}</p></div><Badge>{t(members.length === 1 ? "{count} member" : "{count} members", { count: members.length })}</Badge></div>
         <div className="record-panel">
           {members.map((member) => <div className="team-row" key={member.id} style={{ paddingLeft: 18, paddingRight: 18 }}>
             <div className="profile-avatar">{initials(member.user.name)}</div>
             <div className="team-info"><strong>{member.user.name}</strong><span>{member.user.email}</span></div>
-            {member.role === "OWNER" ? <span className="badge">{t("Owner")}</span> : manager ? <>
+            {member.role === "OWNER" ? <Badge>{t("Owner")}</Badge> : manager ? <>
               <Select aria-label={t("Role for {name}", { name: member.user.name })} value={member.role} onChange={(event) => void changeRole(member.user.id, event.target.value)}><option value="MANAGER">{t("Manager")}</option><option value="TEACHER">{t("Teacher")}</option></Select>
               <Button variant="ghost" size="sm" aria-label={t("Remove {name}", { name: member.user.name })} onClick={() => void removeMember(member.user.id, member.user.name)}><Trash2 size={13} /></Button>
-            </> : <span className="badge muted">{t(member.role.toLowerCase())}</span>}
+            </> : <Badge variant="secondary">{t(member.role.toLowerCase())}</Badge>}
           </div>)}
         </div>
         {!manager && <p className="field-hint" style={{ padding: "0 18px 16px" }}>{t("Only managers can change roles or invite colleagues.")}</p>}
@@ -214,11 +217,11 @@ export function SettingsPage({ role }: { role: string }) {
         </section>
 
         <section className="panel">
-          <div className="panel-header"><div><div className="panel-title">{t("Invitations")}</div><p className="panel-subtitle">{t("Resend a fresh link or revoke access before it is accepted.")}</p></div><span className="badge">{invitations.filter((item) => item.status === "PENDING").length} {t("pending")}</span></div>
+          <div className="panel-header"><div><div className="panel-title">{t("Invitations")}</div><p className="panel-subtitle">{t("Resend a fresh link or revoke access before it is accepted.")}</p></div><Badge>{invitations.filter((item) => item.status === "PENDING").length} {t("pending")}</Badge></div>
           <div className="record-panel">
             {invitations.map((invitation) => <div className="invite-row" key={invitation.id}>
               <div className="team-info"><strong>{invitation.email}</strong><span>{t(invitation.role.toLowerCase())} · {t("Invited by {name}", { name: invitation.invitedBy })} · {date(invitation.createdAt)}</span></div>
-              <span className={`badge ${invitation.status === "PENDING" ? "" : invitation.status === "ACCEPTED" ? "muted" : "warn"}`}>{t(invitation.status.toLowerCase())}</span>
+              <Badge variant={invitation.status === "PENDING" ? "default" : invitation.status === "ACCEPTED" ? "secondary" : "destructive"}>{t(invitation.status.toLowerCase())}</Badge>
               {invitation.status !== "ACCEPTED" && invitation.status !== "REVOKED" && <div className="lesson-actions"><Button variant="ghost" size="sm" disabled={busy} onClick={() => void resend(invitation.id)}><RefreshCw size={13} />{t("Resend")}</Button><Button variant="ghost" size="sm" disabled={busy} onClick={() => void revoke(invitation.id)}><X size={13} />{t("Revoke")}</Button></div>}
             </div>)}
             {!invitations.length && <p className="empty-copy" style={{ padding: 18 }}>{t("No invitations yet.")}</p>}

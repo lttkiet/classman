@@ -3,7 +3,9 @@ import {
   ArrowUpRight,
   BookOpenCheck,
   CalendarCheck2,
+  ClipboardList,
   GraduationCap,
+  MessageSquareText,
   ReceiptText,
   UsersRound,
 } from "lucide-react";
@@ -14,6 +16,8 @@ import { groupAccessWhere, learnerAccessWhere } from "@/lib/access-scope";
 import { requireWorkspace } from "@/lib/workspace";
 import { translate } from "@/lib/i18n";
 import type { Language } from "@/lib/i18n";
+import { Badge } from "@/components/ui/badge";
+import { Card } from "@/components/ui/card";
 
 const time = (date: Date, language: Language) =>
   new Intl.DateTimeFormat(language === "vi" ? "vi-VN" : "en", {
@@ -134,6 +138,12 @@ export default async function DashboardPage() {
     timeZone: "Asia/Ho_Chi_Minh",
   }).format(now);
   const firstName = ctx.user.name.split(" ")[0];
+  const quickActions = [
+    { label: t("Open timetable"), href: "/timetable", icon: CalendarCheck2 },
+    { label: t("Browse students"), href: "/learners", icon: GraduationCap },
+    { label: t("Review homework"), href: "/assignments", icon: ClipboardList },
+    { label: t("Open messages"), href: "/messages", icon: MessageSquareText },
+  ];
   const stats = [
     {
       label: t("Active students"),
@@ -185,15 +195,31 @@ export default async function DashboardPage() {
             {t("A good day to make progress, {name}.", { name: firstName })}
           </h1>
           <p className="hero-text">
-            {t("Your classes, students, and teaching notes are right where you need them.")}
+            {t("Today at a glance: {sessions} scheduled · {attention} need attention.", {
+              sessions: todaySessions.length,
+              attention: needsAttentionCount,
+            })}
           </p>
         </div>
         <div className="hero-date">{shortDate(now, language)}</div>
       </section>
 
+      <section className="quick-actions" aria-labelledby="quick-actions-title">
+        <h2 id="quick-actions-title" className="quick-actions-title">{t("Quick actions")}</h2>
+        <div className="quick-action-grid">
+          {quickActions.map(({ label, href, icon: Icon }) => (
+            <Link className="quick-action" key={href} href={href}>
+              <span className="quick-action-icon"><Icon size={17} aria-hidden="true" /></span>
+              <span className="quick-action-label">{label}</span>
+              <ArrowUpRight size={14} className="quick-action-arrow" aria-hidden="true" />
+            </Link>
+          ))}
+        </div>
+      </section>
+
       <section className="stats-grid">
         {stats.map(({ label, value, hint, icon: Icon, tone, color, href, money: isMoney }) => (
-          <Link className="stat-card" key={label} href={href}>
+          <Card asChild className="stat-card" key={label}><Link href={href}>
             <div className="stat-top">
               <span className="stat-label">{label}</span>
               <div className="stat-icon" style={{ color, background: tone }}>
@@ -205,7 +231,7 @@ export default async function DashboardPage() {
               {hint}
               <ArrowUpRight size={12} aria-hidden="true" />
             </div>
-          </Link>
+          </Link></Card>
         ))}
       </section>
 
@@ -216,7 +242,6 @@ export default async function DashboardPage() {
               <div className="panel-title">{t("Needs your attention")}</div>
               <p className="panel-subtitle">{t("Time-sensitive items that need a decision from you.")}</p>
             </div>
-            <Link className="text-link" href="/fees">{t("See all →")}</Link>
           </div>
           <div className="attention-list">
             {unmarkedSessions.length > 0 && (
@@ -362,7 +387,7 @@ export default async function DashboardPage() {
                   {session.participants.map((participant) => participant.learner.name).join(", ") || t("No students selected")}
                 </div>
               </div>
-              <span className="badge muted">{t(session.status.toLowerCase())}</span>
+              <Badge variant="secondary">{t(session.status.toLowerCase())}</Badge>
             </Link>
           )) : (
             <div className="empty-state">

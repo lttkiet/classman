@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createElement } from "react";
-import type { ComponentType } from "react";
+import type { ComponentType, ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { moduleLoader } from "./load-module.ts";
 import { recordPayload } from "../src/lib/record-form.ts";
@@ -9,6 +9,9 @@ import { recordPayload } from "../src/lib/record-form.ts";
 const load = moduleLoader({
   "@/components/LanguageProvider": { useLanguage: () => ({ language: "en", t: (text: string) => text }) },
   "@/lib/record-form": { recordPayload },
+  "@/components/ui/dialog": {
+    DialogShell: ({ children }: { children: ReactNode }) => createElement("div", null, children),
+  },
 });
 const { RecordDetails, baseConfigs } = load<{
   RecordDetails: ComponentType<{ config: unknown; row: object; lookups: object; onClose: () => void }>;

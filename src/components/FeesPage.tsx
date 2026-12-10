@@ -4,12 +4,14 @@ import Link from "next/link";
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { Check, MessageSquare, Plus, ReceiptText, RotateCcw, Search, X } from "lucide-react";
 import { useLanguage } from "@/components/LanguageProvider";
-import { Modal } from "@/components/Modal";
+import { DialogShell } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Label } from "@/components/ui/label";
+import { Table } from "@/components/ui/table";
+import { Badge } from "@/components/ui/badge";
 
 type FeeStudent = { id: string; name: string; classes: string[]; due: number; moneyCredit: number; lessonCredit: number; balance: number; overdue: boolean };
 type Charge = { id: string; description: string; amount: number; dueAt: string | null; status: string; source: string | null; note: string | null; allocations: { amount: number; payment: { id: string; reversedAt: string | null; recordedAt: string } }[] };
@@ -136,7 +138,7 @@ export function FeesPage({ initialStudent }: { initialStudent?: string }) {
   }
 
   return <main className="page-content">
-    <div className="page-heading"><div><div className="eyebrow">{t("Money, clearly")}</div><h1>{t("Fees")}</h1><p>{t("Charges, payments, and credits for each student. Balances are never shared between siblings.")}</p></div>{detail && <div className="lesson-actions"><Link href={`/messages?learner=${detail.id}&type=FEE`} className="button-secondary"><MessageSquare size={14} />{t("Send fee notice")}</Link><Button onClick={() => setShowPayment(true)}><ReceiptText size={14} />{t("Record payment")}</Button></div>}</div>
+    <div className="page-heading"><div><div className="eyebrow">{t("Money, clearly")}</div><h1>{t("Fees")}</h1><p>{t("Charges, payments, and credits for each student. Balances are never shared between siblings.")}</p></div>{detail && <div className="lesson-actions"><Button asChild variant="secondary" className="button-secondary"><Link href={`/messages?learner=${detail.id}&type=FEE`}><MessageSquare size={14} />{t("Send fee notice")}</Link></Button><Button onClick={() => setShowPayment(true)}><ReceiptText size={14} />{t("Record payment")}</Button></div>}</div>
     {error && <div className="auth-error" role="alert">{t(error)}<Button variant="ghost" size="sm" onClick={() => setError("")}><X size={13} /></Button></div>}
     {notice && <div className="transfer-notice" role="status"><Check size={14} />{t(notice)}</div>}
     <div className="fee-layout">
@@ -146,7 +148,7 @@ export function FeesPage({ initialStudent }: { initialStudent?: string }) {
         <div className="fee-student-list">{filtered.map((student) => <Button key={student.id} variant={selected === student.id ? "default" : "ghost"} size="sm" onClick={() => setSelected(student.id)}>
           <div className="person-avatar">{student.name.split(" ").map((part) => part[0]).join("").slice(0, 2)}</div>
           <div><strong>{student.name}</strong><span>{student.classes.join(" · ") || t("No class")}</span></div>
-          <div className="fee-student-balance"><strong>{money(student.balance)}</strong>{student.overdue && <span className="badge warn">{t("Overdue")}</span>}</div>
+          <div className="fee-student-balance"><strong>{money(student.balance)}</strong>{student.overdue && <Badge variant="destructive">{t("Overdue")}</Badge>}</div>
         </Button>)}{!filtered.length && <p className="empty-copy" style={{ padding: 18 }}>{t("No students match this search.")}</p>}</div>
       </section>
 
@@ -157,7 +159,7 @@ export function FeesPage({ initialStudent }: { initialStudent?: string }) {
           <div className="fee-sections">
             <div>
               <div className="fee-section-title">{t("Charges")}</div>
-              {detail.charges.length > 0 ? <div className="table-wrap"><table className="data-table"><thead><tr><th>{t("Description")}</th><th>{t("Amount")}</th><th>{t("Due")}</th><th>{t("Status")}</th><th /></tr></thead><tbody>{detail.charges.map((charge) => <tr key={charge.id}><td>{charge.description}{charge.note && <div className="person-sub">{charge.note}</div>}</td><td>{money(charge.amount)}<div className="person-sub">{t("Paid")}: {money(paid(charge))}</div></td><td>{charge.dueAt ? date(charge.dueAt) : t("No due date")}</td><td><span className={`badge ${charge.status === "CANCELLED" ? "muted" : charge.status === "PAID" ? "" : "warn"}`}>{t(charge.status.toLowerCase())}</span></td><td>{charge.status !== "CANCELLED" && charge.status !== "PAID" && <Button variant="ghost" size="sm" onClick={() => void cancelCharge(charge.id)} aria-label={t("Cancel charge")}><X size={13} /></Button>}</td></tr>)}</tbody></table></div> : <div className="record-panel"><p className="empty-copy">{t("No charges yet. Add a charge to start tracking fees.")}</p></div>}
+              {detail.charges.length > 0 ? <div className="table-wrap"><Table className="data-table"><thead><tr><th>{t("Description")}</th><th>{t("Amount")}</th><th>{t("Due")}</th><th>{t("Status")}</th><th /></tr></thead><tbody>{detail.charges.map((charge) => <tr key={charge.id}><td>{charge.description}{charge.note && <div className="person-sub">{charge.note}</div>}</td><td>{money(charge.amount)}<div className="person-sub">{t("Paid")}: {money(paid(charge))}</div></td><td>{charge.dueAt ? date(charge.dueAt) : t("No due date")}</td><td><Badge variant={charge.status === "CANCELLED" ? "secondary" : charge.status === "PAID" ? "default" : "destructive"}>{t(charge.status.toLowerCase())}</Badge></td><td>{charge.status !== "CANCELLED" && charge.status !== "PAID" && <Button variant="ghost" size="sm" onClick={() => void cancelCharge(charge.id)} aria-label={t("Cancel charge")}><X size={13} /></Button>}</td></tr>)}</tbody></Table></div> : <div className="record-panel"><p className="empty-copy">{t("No charges yet. Add a charge to start tracking fees.")}</p></div>}
             </div>
             <div>
               <div className="fee-section-title">{t("Payment history")}</div>
@@ -172,14 +174,14 @@ export function FeesPage({ initialStudent }: { initialStudent?: string }) {
       </section>
     </div>
 
-    {showPayment && detail && <Modal labelledBy="payment-heading" onClose={() => setShowPayment(false)}><header className="modal-head"><div><h2 id="payment-heading">{t("Record payment")}</h2><p>{t("Allocate to charges, or leave a remainder as a student credit.")}</p></div><Button variant="ghost" size="sm" onClick={() => setShowPayment(false)} aria-label={t("Close")}><X size={17} /></Button></header><form className="modal-body" onSubmit={(event) => void submitPayment(event)}>
+    {showPayment && detail && <DialogShell labelledBy="payment-heading" onClose={() => setShowPayment(false)}><header className="modal-head"><div><h2 id="payment-heading">{t("Record payment")}</h2><p>{t("Allocate to charges, or leave a remainder as a student credit.")}</p></div><Button variant="ghost" size="sm" onClick={() => setShowPayment(false)} aria-label={t("Close")}><X size={17} /></Button></header><form className="modal-body" onSubmit={(event) => void submitPayment(event)}>
       <div className="form-grid"><div className="field"><Label htmlFor="payment-amount">{t("Amount")} *</Label><Input id="payment-amount" name="amount" type="number" min="1" required /></div><div className="field"><Label htmlFor="payment-method">{t("Method")} *</Label><Select id="payment-method" name="method"><option value="CASH">{t("Cash")}</option><option value="BANK_TRANSFER">{t("Bank transfer")}</option><option value="OTHER">{t("Other")}</option></Select></div><div className="field"><Label htmlFor="payment-reference">{t("Reference")}</Label><Input id="payment-reference" name="reference" /></div><div className="field"><Label htmlFor="payment-note">{t("Note")}</Label><Input id="payment-note" name="note" /></div></div>
       <div className="fee-section-title" style={{ marginTop: 18 }}>{t("Allocate to charges")}</div>
       {detail.charges.filter((charge) => charge.status !== "CANCELLED" && paid(charge) < charge.amount).length === 0 && <p className="field-hint">{t("No outstanding charges to allocate. Any unallocated amount becomes a student credit.")}</p>}
-      {detail.charges.filter((charge) => charge.status !== "CANCELLED" && paid(charge) < charge.amount).map((charge) => <label className="check-line allocation-line" key={charge.id}><Checkbox checked={Boolean(allocations[charge.id])} onChange={(event) => setAllocations({ ...allocations, [charge.id]: event.target.checked })} /><span><strong>{charge.description}</strong><small>{t("{amount} outstanding", { amount: money(charge.amount - paid(charge)) })}</small></span></label>)}
+      {detail.charges.filter((charge) => charge.status !== "CANCELLED" && paid(charge) < charge.amount).map((charge) => <label className="check-line allocation-line" key={charge.id}><Checkbox checked={Boolean(allocations[charge.id])} onCheckedChange={(checked) => setAllocations({ ...allocations, [charge.id]: checked })} /><span><strong>{charge.description}</strong><small>{t("{amount} outstanding", { amount: money(charge.amount - paid(charge)) })}</small></span></label>)}
       <div className="modal-actions"><Button type="button" variant="ghost" size="sm" onClick={() => setShowPayment(false)}>{t("Cancel")}</Button><Button type="submit" disabled={busy}>{busy ? t("Saving…") : t("Record payment")}</Button></div>
-    </form></Modal>}
+    </form></DialogShell>}
 
-    {showCharge && detail && <Modal labelledBy="charge-heading" onClose={() => setShowCharge(false)}><header className="modal-head"><div><h2 id="charge-heading">{t("Add a charge")}</h2><p>{t("Use a clear description so the parent notice explains itself.")}</p></div><Button variant="ghost" size="sm" onClick={() => setShowCharge(false)} aria-label={t("Close")}><X size={17} /></Button></header><form className="modal-body" onSubmit={(event) => void submitCharge(event)}><div className="form-grid"><div className="field full"><Label htmlFor="charge-description">{t("Description")} *</Label><Input id="charge-description" name="description" required /></div><div className="field"><Label htmlFor="charge-amount">{t("Amount")} *</Label><Input id="charge-amount" name="amount" type="number" min="1" required /></div><div className="field"><Label htmlFor="charge-due">{t("Due date")}</Label><Input id="charge-due" name="dueAt" type="date" /></div><div className="field full"><Label htmlFor="charge-note">{t("Note")}</Label><Input id="charge-note" name="note" /></div></div><div className="modal-actions"><Button type="button" variant="ghost" size="sm" onClick={() => setShowCharge(false)}>{t("Cancel")}</Button><Button type="submit" disabled={busy}>{busy ? t("Saving…") : t("Add charge")}</Button></div></form></Modal>}
+    {showCharge && detail && <DialogShell labelledBy="charge-heading" onClose={() => setShowCharge(false)}><header className="modal-head"><div><h2 id="charge-heading">{t("Add a charge")}</h2><p>{t("Use a clear description so the parent notice explains itself.")}</p></div><Button variant="ghost" size="sm" onClick={() => setShowCharge(false)} aria-label={t("Close")}><X size={17} /></Button></header><form className="modal-body" onSubmit={(event) => void submitCharge(event)}><div className="form-grid"><div className="field full"><Label htmlFor="charge-description">{t("Description")} *</Label><Input id="charge-description" name="description" required /></div><div className="field"><Label htmlFor="charge-amount">{t("Amount")} *</Label><Input id="charge-amount" name="amount" type="number" min="1" required /></div><div className="field"><Label htmlFor="charge-due">{t("Due date")}</Label><Input id="charge-due" name="dueAt" type="date" /></div><div className="field full"><Label htmlFor="charge-note">{t("Note")}</Label><Input id="charge-note" name="note" /></div></div><div className="modal-actions"><Button type="button" variant="ghost" size="sm" onClick={() => setShowCharge(false)}>{t("Cancel")}</Button><Button type="submit" disabled={busy}>{busy ? t("Saving…") : t("Add charge")}</Button></div></form></DialogShell>}
   </main>;
 }

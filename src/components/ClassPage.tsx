@@ -4,7 +4,10 @@ import Link from "next/link";
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { ArrowRightLeft, CalendarDays, Check, FileText, Plus, Trash2, X } from "lucide-react";
 import { useLanguage } from "@/components/LanguageProvider";
+import { useConfirmDialog } from "@/components/ui/confirm-provider";
 import { Button } from "@/components/ui/button";
+import { Table } from "@/components/ui/table";
+import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Label } from "@/components/ui/label";
@@ -28,6 +31,7 @@ const weekdayLabel: Record<number, string> = { 1: "Mon", 2: "Tue", 3: "Wed", 4: 
 
 export function ClassPage({ groupId }: { groupId: string }) {
   const { t } = useLanguage();
+  const { confirm } = useConfirmDialog();
   const [data, setData] = useState<ClassDetail | null>(null);
   const [learners, setLearners] = useState<Learner[]>([]);
   const [error, setError] = useState("");
@@ -70,7 +74,7 @@ export function ClassPage({ groupId }: { groupId: string }) {
   }
 
   async function removeEnrolment(id: string, name: string) {
-    if (!window.confirm(t("End {name}'s enrolment in this class?", { name }))) return;
+    if (!(await confirm({ description: t("End {name}'s enrolment in this class?", { name }), confirmLabel: t("End enrolment") }))) return;
     const response = await fetch(`/api/v1/enrolments/${id}`, { method: "DELETE" });
     const result = response.status === 204 ? {} : await response.json();
     if (!response.ok) setError(result.error ?? "Could not end this enrolment."); else { setNotice(t("Enrolment ended.")); await load(); }
@@ -124,15 +128,15 @@ export function ClassPage({ groupId }: { groupId: string }) {
   return <main className="page-content">
     <div className="page-heading">
       <div><Link href="/groups" className="text-link">← {t("Classes")}</Link><div className="eyebrow">{data.subject ?? t("Class")} {data.level ? `· ${data.level}` : ""}</div><h1>{data.name}</h1><p>{data.mainTeacher ? t("Main teacher: {name}", { name: data.mainTeacher.name }) : t("No main teacher assigned")} · {t(data.enrolments.filter((item) => item.status === "ACTIVE").length === 1 ? "{count} active student" : "{count} active students", { count: data.enrolments.filter((item) => item.status === "ACTIVE").length })}</p></div>
-      <div className="lesson-actions"><Link href={`/transfers?class=${groupId}`} className="button-secondary"><ArrowRightLeft size={14} />{t("Transfer class")}</Link></div>
+      <div className="lesson-actions"><Button asChild variant="secondary" className="button-secondary"><Link href={`/transfers?class=${groupId}`}><ArrowRightLeft size={14} />{t("Transfer class")}</Link></Button></div>
     </div>
     {error && <div className="auth-error" role="alert">{t(error)}<Button variant="ghost" size="sm" onClick={() => setError("")}><X size={13} /></Button></div>}
     {notice && <div className="transfer-notice" role="status"><Check size={14} />{t(notice)}</div>}
     <div className="dashboard-grid" style={{ gridTemplateColumns: "minmax(0,1.2fr) minmax(300px,.8fr)", alignItems: "start" }}>
       <div style={{ display: "grid", gap: 18 }}>
         <section className="panel">
-          <div className="panel-header"><div><div className="panel-title">{t("Roster")}</div><p className="panel-subtitle">{t("The roster comes from active enrolments. Ending an enrolment keeps its history.")}</p></div><span className="badge">{data.enrolments.filter((item) => item.status === "ACTIVE").length}</span></div>
-          <div className="table-wrap"><table className="data-table"><thead><tr><th>{t("Student")}</th><th>{t("Started")}</th><th>{t("Tuition")}</th><th>{t("Status")}</th><th /></tr></thead><tbody>{data.enrolments.map((enrolment) => <tr key={enrolment.id}><td><Link href={`/learners/${enrolment.learner.id}`} className="person-name">{enrolment.learner.name}</Link></td><td>{date(enrolment.startDate)}</td><td>{enrolment.tuitionPlan ? `${t(enrolment.tuitionPlan.type === "PACKAGE" ? "Package" : "Fixed period")} · ${enrolment.tuitionPlan.credits ?? ""}` : t("Not set")}</td><td><span className={`badge ${enrolment.status === "ACTIVE" ? "" : "muted"}`}>{t(enrolment.status.toLowerCase())}</span></td><td>{enrolment.status === "ACTIVE" && <Button variant="ghost" size="sm" onClick={() => void removeEnrolment(enrolment.id, enrolment.learner.name)} aria-label={t("End enrolment")}><Trash2 size={13} /></Button>}</td></tr>)}{!data.enrolments.length && <tr><td colSpan={5}><p className="empty-copy" style={{ margin: 0, padding: "16px 0" }}>{t("No students enrolled yet. Add one below.")}</p></td></tr>}</tbody></table></div>
+          <div className="panel-header"><div><div className="panel-title">{t("Roster")}</div><p className="panel-subtitle">{t("The roster comes from active enrolments. Ending an enrolment keeps its history.")}</p></div><Badge>{data.enrolments.filter((item) => item.status === "ACTIVE").length}</Badge></div>
+          <div className="table-wrap"><Table className="data-table"><thead><tr><th>{t("Student")}</th><th>{t("Started")}</th><th>{t("Tuition")}</th><th>{t("Status")}</th><th /></tr></thead><tbody>{data.enrolments.map((enrolment) => <tr key={enrolment.id}><td><Link href={`/learners/${enrolment.learner.id}`} className="person-name">{enrolment.learner.name}</Link></td><td>{date(enrolment.startDate)}</td><td>{enrolment.tuitionPlan ? `${t(enrolment.tuitionPlan.type === "PACKAGE" ? "Package" : "Fixed period")} · ${enrolment.tuitionPlan.credits ?? ""}` : t("Not set")}</td><td><Badge variant={enrolment.status === "ACTIVE" ? "default" : "secondary"}>{t(enrolment.status.toLowerCase())}</Badge></td><td>{enrolment.status === "ACTIVE" && <Button variant="ghost" size="sm" onClick={() => void removeEnrolment(enrolment.id, enrolment.learner.name)} aria-label={t("End enrolment")}><Trash2 size={13} /></Button>}</td></tr>)}{!data.enrolments.length && <tr><td colSpan={5}><p className="empty-copy" style={{ margin: 0, padding: "16px 0" }}>{t("No students enrolled yet. Add one below.")}</p></td></tr>}</tbody></Table></div>
           <form className="inline-form roster-form" onSubmit={(event) => void enrol(event)}>
             <div className="field"><Label htmlFor="learnerId">{t("Add a student…")}</Label><Select id="learnerId" name="learnerId" required><option value="">{t("Add a student…")}</option>{learners.filter((learner) => !data.enrolments.some((enrolment) => enrolment.learner.id === learner.id && enrolment.status === "ACTIVE")).map((learner) => <option key={learner.id} value={learner.id}>{learner.name}</option>)}</Select></div>
             <div className="field"><Label htmlFor="startDate">{t("Start date")}</Label><Input id="startDate" name="startDate" type="date" /></div>
@@ -145,7 +149,7 @@ export function ClassPage({ groupId }: { groupId: string }) {
 
         <section className="panel">
           <div className="panel-header"><div><div className="panel-title">{t("Upcoming lessons")}</div><p className="panel-subtitle">{t("Lessons generated from the weekly pattern, plus one-off sessions.")}</p></div></div>
-          <div className="agenda-list">{data.sessions.map((session) => <Link href={`/sessions/${session.id}`} key={session.id} className="agenda-row"><div className="agenda-time"><strong>{new Intl.DateTimeFormat("en", { hour: "numeric", minute: "2-digit", timeZone: "Asia/Ho_Chi_Minh" }).format(new Date(session.startsAt))}</strong><span>{date(session.startsAt)}</span></div><div className={`agenda-stripe ${session.status === "CANCELLED" ? "cancelled" : "class"}`} /><div className="agenda-copy"><div className="agenda-title">{session.title}</div><div className="agenda-meta">{session.teacher.name}{session.covers.length ? ` · ${t("Cover: {name}", { name: session.covers[0].teacher.name })}` : ""}</div><div className="agenda-students">{session.participants.map((participant) => participant.learner.name).join(", ") || t("No students")}</div></div><span className={`badge ${session.status === "CANCELLED" ? "warn" : "muted"}`}>{t(session.status.toLowerCase())}</span></Link>)}{!data.sessions.length && <div className="empty-state"><div className="empty-title">{t("No lessons scheduled yet")}</div><div className="empty-copy">{t("Set a weekly pattern to generate the next eight weeks.")}</div></div>}</div>
+          <div className="agenda-list">{data.sessions.map((session) => <Link href={`/sessions/${session.id}`} key={session.id} className="agenda-row"><div className="agenda-time"><strong>{new Intl.DateTimeFormat("en", { hour: "numeric", minute: "2-digit", timeZone: "Asia/Ho_Chi_Minh" }).format(new Date(session.startsAt))}</strong><span>{date(session.startsAt)}</span></div><div className={`agenda-stripe ${session.status === "CANCELLED" ? "cancelled" : "class"}`} /><div className="agenda-copy"><div className="agenda-title">{session.title}</div><div className="agenda-meta">{session.teacher.name}{session.covers.length ? ` · ${t("Cover: {name}", { name: session.covers[0].teacher.name })}` : ""}</div><div className="agenda-students">{session.participants.map((participant) => participant.learner.name).join(", ") || t("No students")}</div></div><Badge variant={session.status === "CANCELLED" ? "destructive" : "secondary"}>{t(session.status.toLowerCase())}</Badge></Link>)}{!data.sessions.length && <div className="empty-state"><div className="empty-title">{t("No lessons scheduled yet")}</div><div className="empty-copy">{t("Set a weekly pattern to generate the next eight weeks.")}</div></div>}</div>
         </section>
       </div>
 
@@ -154,7 +158,7 @@ export function ClassPage({ groupId }: { groupId: string }) {
           <div className="panel-header"><div><div className="panel-title">{t("Weekly schedule")}</div><p className="panel-subtitle">{t("Recurring lessons generate for a rolling eight-week horizon.")}</p></div><CalendarDays size={17} color="var(--green)" /></div>
           <div className="record-panel">{data.schedulePatterns.map((pattern) => <div className="schedule-pattern" key={pattern.id}><div><strong>{pattern.weekdays.split(",").map((day) => weekdayLabel[Number(day)]).join(" · ")} · {pattern.startTime}–{pattern.endTime}</strong><span>{t("From {date}", { date: date(pattern.effectiveFrom) })}{pattern.generatedThrough ? ` · ${t("Generated through {date}", { date: date(pattern.generatedThrough) })}` : ""}</span></div><div className="lesson-actions"><Button variant="ghost" size="sm" onClick={() => void generate(pattern.id)}>{t("Generate")}</Button></div><form className="inline-form skip-form" onSubmit={(event) => void skipDate(event, pattern.id)}><div className="field"><Label htmlFor={`skip-date-${pattern.id}`}>{t("Date to skip")}</Label><Input id={`skip-date-${pattern.id}`} name="date" type="date" required /></div><div className="field"><Label htmlFor={`skip-reason-${pattern.id}`}>{t("Reason")}</Label><Input id={`skip-reason-${pattern.id}`} name="reason" placeholder={t("Reason")} /></div><Button type="submit" variant="ghost" size="sm">{t("Skip date")}</Button></form></div>)}{!data.schedulePatterns.length && <p className="empty-copy">{t("No recurring schedule yet.")}</p>}
             <form className="schedule-form" onSubmit={(event) => void addPattern(event)}>
-              <div className="day-picker">{weekdays.map((day) => <Button key={day} variant={days.includes(day) ? "default" : "ghost"} size="sm" aria-pressed={days.includes(day)} onClick={() => setDays((current) => current.includes(day) ? current.filter((item) => item !== day) : [...current, day])}>{weekdayLabel[day]}</Button>)}</div>
+              <div className="day-picker">{weekdays.map((day) => <Button key={day} type="button" variant={days.includes(day) ? "default" : "ghost"} size="sm" aria-pressed={days.includes(day)} onClick={() => setDays((current) => current.includes(day) ? current.filter((item) => item !== day) : [...current, day])}>{weekdayLabel[day]}</Button>)}</div>
               <div className="inline-form"><div className="field"><Label htmlFor="pattern-start">{t("Start time")}</Label><Input id="pattern-start" type="time" value={patternStart} onChange={(event) => setPatternStart(event.target.value)} /></div><div className="field"><Label htmlFor="pattern-end">{t("End time")}</Label><Input id="pattern-end" type="time" value={patternEnd} onChange={(event) => setPatternEnd(event.target.value)} /></div><div className="field"><Label htmlFor="pattern-effective-from">{t("Effective from")}</Label><Input id="pattern-effective-from" name="effectiveFrom" type="date" required /></div><Button type="submit" disabled={!days.length}><Plus size={13} />{t("Save pattern")}</Button></div>
             </form>
           </div>

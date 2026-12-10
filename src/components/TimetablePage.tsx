@@ -3,7 +3,8 @@
 import Link from "next/link";
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { CalendarDays, ChevronLeft, ChevronRight, MapPin, Plus, Search, X } from "lucide-react";
-import { Modal } from "@/components/Modal";
+import { DialogShell } from "@/components/ui/dialog";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
@@ -124,7 +125,7 @@ export function TimetablePage({ role, userId }: { role: string; userId: string }
             <div className="agenda-students">{session.participants.map((participant) => participant.learner.name).join(", ") || t("No students selected")}</div>
           </div>
           {session.location && <span className="agenda-location"><MapPin size={12} />{session.location}</span>}
-          <span className={`badge ${session.status === "COMPLETED" ? "" : "muted"}`}>{t(session.status.replaceAll("_", " ").toLowerCase())}</span>
+          <Badge variant={session.status === "COMPLETED" ? "default" : "secondary"}>{t(session.status.replaceAll("_", " ").toLowerCase())}</Badge>
         </Link>)}</div>
       </section>)}</div>}
     {creating && <CreateSessionModal picker={picker} teachers={teachers} manager={manager} userId={userId} onClose={() => setCreating(false)} onSaved={async () => { setCreating(false); await load(); }} />}
@@ -182,7 +183,7 @@ function CreateSessionModal({ picker, teachers, manager, userId, onClose, onSave
     finally { setBusy(false); }
   }
 
-  return <Modal labelledBy="create-session-heading" onClose={onClose}>
+  return <DialogShell labelledBy="create-session-heading" onClose={onClose}>
     <header className="modal-head"><div><h2 id="create-session-heading">{t("Create a study session")}</h2><p>{t("Pick students from your classes first, then from any class in the workspace.")}</p></div><Button variant="ghost" size="sm" onClick={onClose} aria-label={t("Close")}><X size={17} /></Button></header>
     <form className="modal-body" onSubmit={submit}>
       <div className="form-grid">
@@ -195,7 +196,7 @@ function CreateSessionModal({ picker, teachers, manager, userId, onClose, onSave
         {manager && <div className="field"><Label htmlFor="session-teacher">{t("Responsible teacher")} *</Label><Select id="session-teacher" value={teacherId} onChange={(event) => setTeacherId(event.target.value)}>{teachers.map((teacher) => <option key={teacher.id} value={teacher.id}>{teacher.name}</option>)}</Select></div>}
       </div>
       <div className="picker-head"><div><strong>{t("Students")}</strong><span className="field-hint">{t("{count} selected", { count: selected.length })}</span></div><label className="search-field"><Search size={14} /><Input aria-label={t("Search students")} placeholder={t("Search by name…")} value={search} onChange={(event) => setSearch(event.target.value)} /></label></div>
-      <div className="picker-chips">{selected.map((id) => { const student = students.find((item) => item.id === id); return <Button key={id} variant="ghost" size="sm" onClick={() => toggle(id)}>{student?.name ?? id}<X size={11} /></Button>; })}{selected.length === 0 && <span className="field-hint">{t("No students selected yet.")}</span>}</div>
+      <div className="picker-chips">{selected.map((id) => { const student = students.find((item) => item.id === id); return <Button key={id} type="button" variant="ghost" size="sm" onClick={() => toggle(id)}>{student?.name ?? id}<X size={11} /></Button>; })}{selected.length === 0 && <span className="field-hint">{t("No students selected yet.")}</span>}</div>
       <div className="student-picker">
         {visibleGroups.map((group) => <section key={group.id} className="picker-group">
           <div className="picker-group-head"><strong>{group.name}</strong><span>{group.isOwn ? t("Your class") : t("Other class")} · {group.students.length}</span></div>
@@ -209,5 +210,5 @@ function CreateSessionModal({ picker, teachers, manager, userId, onClose, onSave
       {error && <p className="form-error" role="alert">{t(error)}</p>}
       <div className="modal-actions"><Button variant="ghost" size="sm" type="button" onClick={onClose}>{t("Cancel")}</Button><Button disabled={busy || !date || !start || !end}>{busy ? t("Saving…") : t("Create session")}</Button></div>
     </form>
-  </Modal>;
+  </DialogShell>;
 }

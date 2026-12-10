@@ -3,6 +3,7 @@
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { Download, FileText, FolderOpen, Plus, Trash2, Upload } from "lucide-react";
 import { useLanguage } from "@/components/LanguageProvider";
+import { useConfirmDialog } from "@/components/ui/confirm-provider";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -30,6 +31,7 @@ const emptyData = { documents: [] as DocumentItem[], grades: [] as Grade[], clas
 
 export function LibraryPage({ role }: { role: string }) {
   const { language, t } = useLanguage();
+  const { confirm } = useConfirmDialog();
   const [data, setData] = useState(emptyData);
   const [filter, setFilter] = useState<Filter>("ALL");
   const [scope, setScope] = useState<Scope>("COMMON");
@@ -84,7 +86,7 @@ export function LibraryPage({ role }: { role: string }) {
   }
 
   async function remove(document: DocumentItem) {
-    if (!window.confirm(t("Delete {item}? This can’t be undone.", { item: document.title }))) return;
+    if (!(await confirm({ description: t("Delete {item}? This can’t be undone.", { item: document.title }), confirmLabel: t("Delete") }))) return;
     setBusyId(document.id); setError(""); setNotice("");
     try {
       const response = await fetch(`/api/v1/library/${document.id}`, { method: "DELETE" });
@@ -154,7 +156,7 @@ export function LibraryPage({ role }: { role: string }) {
       </div></div>
       {loading ? <div className="library-empty"><FolderOpen size={20} /><span>{t("Loading your library…")}</span></div> : visibleDocuments.length ? <div className="library-document-list">{visibleDocuments.map((document) => <article className="library-document" key={document.id}>
         <div className="library-file-icon"><FileText size={18} /></div><div className="library-document-copy"><strong>{document.title}</strong><span>{location(document)} · {formatSize(document.size)} · {new Intl.DateTimeFormat(language === "vi" ? "vi-VN" : "en", { dateStyle: "medium", timeZone: "Asia/Ho_Chi_Minh" }).format(new Date(document.createdAt))}</span>{document.description && <p>{document.description}</p>}<small>{document.fileName}</small></div>
-        <div className="library-document-actions"><a className="button-secondary" href={`/api/v1/library/${document.id}`}><Download size={13} />{t("Download")}</a>{manager && <Button variant="ghost" size="sm" disabled={busyId === document.id} title={t("Delete")} aria-label={t("Delete {item}", { item: document.title })} onClick={() => void remove(document)}><Trash2 size={14} /></Button>}</div>
+        <div className="library-document-actions"><Button asChild variant="secondary" className="button-secondary"><a href={`/api/v1/library/${document.id}`}><Download size={13} />{t("Download")}</a></Button>{manager && <Button variant="ghost" size="sm" disabled={busyId === document.id} title={t("Delete")} aria-label={t("Delete {item}", { item: document.title })} onClick={() => void remove(document)}><Trash2 size={14} /></Button>}</div>
       </article>)}</div> : <div className="library-empty"><FolderOpen size={20} /><div><strong>{t("No documents here yet")}</strong><span>{manager ? t("Add a document to share it with your teaching team.") : t("Your center library is ready for shared teaching materials.")}</span></div></div>}
     </section>
   </main>;
