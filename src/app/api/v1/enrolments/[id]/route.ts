@@ -61,6 +61,20 @@ export async function DELETE(request: Request, { params }: RouteContext) {
     const ctx = await requireWorkspace();
     const { id } = await params;
     const { enrolment } = await requireEnrolment(ctx, id);
+    if (enrolment.groupId) {
+      const remainingClassEnrolments = await db.enrolment.count({
+        where: {
+          centerId: ctx.center.id,
+          learnerId: enrolment.learnerId,
+          status: "ACTIVE",
+          groupId: { not: null },
+          id: { not: id },
+        },
+      });
+      if (remainingClassEnrolments === 0) {
+        throw new WorkspaceError("A student must belong to at least one class.", 422);
+      }
+    }
     const body = await readJson(request).catch(() => ({}));
     const parsed = archiveSchema.safeParse(body);
     const endDate = parsed.success && parsed.data.endDate ? new Date(parsed.data.endDate) : new Date();

@@ -1,13 +1,16 @@
 "use client";
 
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
-import { BookOpen, CalendarDays, Check, ChevronLeft, ChevronRight, ClipboardList, GraduationCap, Plus, Search, Eye, UsersRound, X, Trash2, Pencil, Send, UserPlus } from "lucide-react";
+import { BookOpen, CalendarDays, Check, ChevronLeft, ChevronRight, ClipboardList, Columns3, Download, GraduationCap, Plus, Search, Eye, UsersRound, X, Trash2, Pencil, Send, UserPlus } from "lucide-react";
 import { useLanguage } from "@/components/LanguageProvider";
+import { useWorkspaceFormat } from "@/components/WorkspaceFormatProvider";
+import { formatDateTime, formatLocalDateTimeInput, formatMediumDate } from "@/lib/format";
 import Link from "next/link";
 import { DialogShell } from "@/components/ui/dialog";
 import { useConfirmDialog } from "@/components/ui/confirm-provider";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
@@ -16,7 +19,7 @@ import { Button } from "@/components/ui/button";
 import { recordPayload } from "@/lib/record-form";
 
 type Resource = "grades" | "learners" | "groups" | "sessions" | "lessons" | "notes" | "assignments" | "progress";
-type Field = { name: string; label: string; kind?: "text" | "email" | "textarea" | "select" | "datetime-local" | "number"; required?: boolean; full?: boolean; options?: { label: string; value: string }[] };
+type Field = { name: string; label: string; kind?: "text" | "email" | "textarea" | "select" | "datetime-local" | "date" | "number"; required?: boolean; full?: boolean; options?: { label: string; value: string }[] };
 type Config = { resource: Resource; title: string; description: string; singular: string; icon: typeof UsersRound; columns: { key: string; label: string }[]; fields: Field[]; createRole?: boolean };
 type JsonValue = string | number | boolean | null | undefined | Date | JsonRow | JsonRow[];
 type JsonRow = { [key: string]: JsonValue };
@@ -24,35 +27,46 @@ type JsonRow = { [key: string]: JsonValue };
 const TOAST_DELAY_MS = 2500;
 
 const baseConfigs: Record<string, Config> = {
-  grades: { resource: "grades", title: "Grades", description: "Organize your students by grade, with multiple classes in each grade.", singular: "grade", icon: GraduationCap, columns: [{ key: "name", label: "Grade" }, { key: "classes.length", label: "Classes" }, { key: "description", label: "About" }, { key: "status", label: "Status" }], fields: [{ name: "name", label: "Grade name", required: true }, { name: "description", label: "Description", kind: "textarea", full: true }] },
-  learners: { resource: "learners", title: "Students", description: "Keep each student’s goals, details, and teaching team in one place.", singular: "student", icon: GraduationCap, columns: [{ key: "name", label: "Student" }, { key: "level", label: "Level" }, { key: "goal", label: "Learning goal" }, { key: "assignedTeacher.name", label: "Teacher" }, { key: "status", label: "Status" }], fields: [{ name: "name", label: "Student name", required: true }, { name: "email", label: "Email", kind: "email" }, { name: "phone", label: "Phone" }, { name: "level", label: "Current level" }, { name: "goal", label: "Learning goal", kind: "textarea", full: true }, { name: "assignedTeacherId", label: "Assigned teacher", kind: "select", full: true }, { name: "notes", label: "Notes", kind: "textarea", full: true }] },
-  groups: { resource: "groups", title: "Classes", description: "Use a subject plus an optional level as the class label. School grade is optional.", singular: "class", icon: UsersRound, columns: [{ key: "name", label: "Class" }, { key: "subject", label: "Subject" }, { key: "mainTeacher.name", label: "Main teacher" }, { key: "learners.length", label: "Students" }, { key: "level", label: "Level" }, { key: "status", label: "Status" }], fields: [{ name: "name", label: "Class label", required: true }, { name: "subject", label: "Subject", required: true }, { name: "level", label: "Level (optional)" }, { name: "mainTeacherId", label: "Main teacher", kind: "select", full: true }, { name: "gradeId", label: "School grade (optional)", kind: "select", full: true }, { name: "description", label: "Description", kind: "textarea", full: true }] },
-  schedule: { resource: "sessions", title: "Teaching schedule", description: "Plan sessions and keep attendance and lesson details close at hand.", singular: "session", icon: CalendarDays, columns: [{ key: "startsAt", label: "Date & time" }, { key: "title", label: "Session" }, { key: "learner.name", label: "Student or class" }, { key: "teacher.name", label: "Teacher" }, { key: "attendance", label: "Attendance" }, { key: "status", label: "Status" }], fields: [{ name: "title", label: "Session title", required: true }, { name: "learnerId", label: "One-to-one student", kind: "select" }, { name: "groupId", label: "Class", kind: "select" }, { name: "teacherId", label: "Assigned teacher", kind: "select" }, { name: "startsAt", label: "Starts at", kind: "datetime-local", required: true }, { name: "endsAt", label: "Ends at", kind: "datetime-local", required: true }, { name: "attendance", label: "Attendance", kind: "select", options: [{ label: "Not marked", value: "NOT_MARKED" }, { label: "Present", value: "PRESENT" }, { label: "Absent", value: "ABSENT" }, { label: "Late", value: "LATE" }, { label: "Excused", value: "EXCUSED" }] }, { name: "status", label: "Session status", kind: "select", options: [{ label: "Scheduled", value: "SCHEDULED" }, { label: "Completed", value: "COMPLETED" }, { label: "Cancelled", value: "CANCELLED" }] }, { name: "location", label: "Location or meeting link", full: true }] },
-  lessons: { resource: "lessons", title: "Lesson library", description: "Collect lesson plans and materials your team can return to.", singular: "lesson", icon: BookOpen, columns: [{ key: "title", label: "Lesson" }, { key: "subject", label: "Subject" }, { key: "level", label: "Level" }, { key: "content", label: "Plan" }, { key: "status", label: "Status" }], fields: [{ name: "title", label: "Lesson title", required: true }, { name: "subject", label: "Subject" }, { name: "level", label: "Level" }, { name: "status", label: "Status", kind: "select", options: [{ label: "Active", value: "ACTIVE" }, { label: "Archived", value: "ARCHIVED" }] }, { name: "content", label: "Lesson plan", kind: "textarea", full: true }, { name: "materials", label: "Materials or links", kind: "textarea", full: true }] },
-  notes: { resource: "notes", title: "Session notes", description: "Capture what worked and what to pick up next time.", singular: "note", icon: BookOpen, columns: [{ key: "title", label: "Note" }, { key: "learner.name", label: "Student" }, { key: "content", label: "Observation" }, { key: "teacher.name", label: "Teacher" }, { key: "createdAt", label: "Added" }], fields: [{ name: "learnerId", label: "Student", kind: "select", required: true }, { name: "title", label: "Note title", required: true }, { name: "content", label: "Session note", kind: "textarea", full: true }] },
-  assignments: { resource: "assignments", title: "Assignments", description: "Give students a clear next step and track how it’s going.", singular: "assignment", icon: ClipboardList, columns: [{ key: "title", label: "Assignment" }, { key: "learner.name", label: "Student or class" }, { key: "dueAt", label: "Due" }, { key: "status", label: "Status" }], fields: [{ name: "title", label: "Assignment title", required: true }, { name: "learnerId", label: "One-to-one student", kind: "select" }, { name: "groupId", label: "Class", kind: "select" }, { name: "dueAt", label: "Due date", kind: "datetime-local" }, { name: "status", label: "Status", kind: "select", options: [{ label: "Assigned", value: "ASSIGNED" }, { label: "Needs review", value: "NEEDS_REVIEW" }, { label: "Completed", value: "COMPLETED" }] }, { name: "description", label: "Instructions", kind: "textarea", full: true }] },
-  progress: { resource: "progress", title: "Student progress", description: "Make growth visible, one observation at a time.", singular: "progress update", icon: GraduationCap, columns: [{ key: "learner.name", label: "Student" }, { key: "subject", label: "Subject" }, { key: "metric", label: "Focus" }, { key: "score", label: "Score" }, { key: "note", label: "Observation" }, { key: "recordedAt", label: "Recorded" }], fields: [{ name: "learnerId", label: "Student", kind: "select", required: true }, { name: "subject", label: "Subject", required: true }, { name: "metric", label: "Skill or focus area" }, { name: "score", label: "Progress score (0–100)", kind: "number" }, { name: "note", label: "Observation", kind: "textarea", full: true }] },
+  grades: { resource: "grades", title: "Grades", description: "", singular: "grade", icon: GraduationCap, columns: [{ key: "name", label: "Grade" }, { key: "classes.length", label: "Classes" }, { key: "description", label: "About" }, { key: "status", label: "Status" }], fields: [{ name: "name", label: "Grade name", required: true }, { name: "description", label: "Description", kind: "textarea", full: true }] },
+  learners: { resource: "learners", title: "Students", description: "", singular: "student", icon: GraduationCap, columns: [{ key: "name", label: "Student" }, { key: "level", label: "Level" }, { key: "goal", label: "Learning goal" }, { key: "assignedTeacher.name", label: "Teacher" }, { key: "status", label: "Status" }], fields: [{ name: "name", label: "Student name", required: true }, { name: "groupId", label: "Class", kind: "select", required: true, full: true }, { name: "email", label: "Email", kind: "email" }, { name: "phone", label: "Phone" }, { name: "level", label: "Current level" }, { name: "goal", label: "Learning goal", kind: "textarea", full: true }, { name: "assignedTeacherId", label: "Assigned teacher", kind: "select", full: true }, { name: "notes", label: "Notes", kind: "textarea", full: true }] },
+  groups: { resource: "groups", title: "Classes", description: "", singular: "class", icon: UsersRound, columns: [{ key: "name", label: "Class" }, { key: "subject", label: "Subject" }, { key: "mainTeacher.name", label: "Main teacher" }, { key: "learners.length", label: "Students" }, { key: "level", label: "Level" }, { key: "period", label: "Period" }, { key: "status", label: "Status" }], fields: [{ name: "name", label: "Class label", required: true }, { name: "subject", label: "Subject", required: true }, { name: "level", label: "Level (optional)" }, { name: "mainTeacherId", label: "Main teacher", kind: "select", full: true }, { name: "gradeId", label: "School grade (optional)", kind: "select", full: true }, { name: "startDate", label: "Start date", kind: "date" }, { name: "endDate", label: "End date", kind: "date" }, { name: "description", label: "Description", kind: "textarea", full: true }] },
+  schedule: { resource: "sessions", title: "Teaching schedule", description: "", singular: "session", icon: CalendarDays, columns: [{ key: "startsAt", label: "Date & time" }, { key: "title", label: "Session" }, { key: "learner.name", label: "Student or class" }, { key: "teacher.name", label: "Teacher" }, { key: "attendance", label: "Attendance" }, { key: "status", label: "Status" }], fields: [{ name: "title", label: "Session title", required: true }, { name: "learnerId", label: "One-to-one student", kind: "select" }, { name: "groupId", label: "Class", kind: "select" }, { name: "teacherId", label: "Assigned teacher", kind: "select" }, { name: "startsAt", label: "Starts at", kind: "datetime-local", required: true }, { name: "endsAt", label: "Ends at", kind: "datetime-local", required: true }, { name: "attendance", label: "Attendance", kind: "select", options: [{ label: "Not marked", value: "NOT_MARKED" }, { label: "Present", value: "PRESENT" }, { label: "Absent", value: "ABSENT" }, { label: "Late", value: "LATE" }, { label: "Excused", value: "EXCUSED" }] }, { name: "status", label: "Session status", kind: "select", options: [{ label: "Scheduled", value: "SCHEDULED" }, { label: "Completed", value: "COMPLETED" }, { label: "Cancelled", value: "CANCELLED" }] }, { name: "location", label: "Location or meeting link", full: true }] },
+  lessons: { resource: "lessons", title: "Lesson library", description: "", singular: "lesson", icon: BookOpen, columns: [{ key: "title", label: "Lesson" }, { key: "subject", label: "Subject" }, { key: "level", label: "Level" }, { key: "grade.name", label: "Grade" }, { key: "group.name", label: "Class" }, { key: "content", label: "Plan" }, { key: "status", label: "Status" }], fields: [{ name: "title", label: "Lesson title", required: true }, { name: "subject", label: "Subject" }, { name: "level", label: "Level" }, { name: "status", label: "Status", kind: "select", options: [{ label: "Active", value: "ACTIVE" }, { label: "Archived", value: "ARCHIVED" }] }, { name: "gradeId", label: "School grade (optional)", kind: "select" }, { name: "groupId", label: "Class (optional)", kind: "select" }, { name: "content", label: "Lesson plan", kind: "textarea", full: true }, { name: "materials", label: "Materials or links", kind: "textarea", full: true }] },
+  notes: { resource: "notes", title: "Session notes", description: "", singular: "note", icon: BookOpen, columns: [{ key: "title", label: "Note" }, { key: "learner.name", label: "Student" }, { key: "session.title", label: "Session" }, { key: "content", label: "Observation" }, { key: "teacher.name", label: "Teacher" }, { key: "createdAt", label: "Added" }], fields: [{ name: "learnerId", label: "Student", kind: "select", required: true }, { name: "sessionId", label: "Session (optional)", kind: "select" }, { name: "title", label: "Note title", required: true }, { name: "visibility", label: "Visibility", kind: "select", options: [{ label: "Shared with current teachers", value: "SHARED" }, { label: "Private to me", value: "PRIVATE" }] }, { name: "content", label: "Session note", kind: "textarea", full: true }] },
+  assignments: { resource: "assignments", title: "Homework", description: "", singular: "assignment", icon: ClipboardList, columns: [{ key: "title", label: "Assignment" }, { key: "learner.name", label: "Class or student" }, { key: "dueAt", label: "Due" }, { key: "status", label: "Status" }], fields: [{ name: "title", label: "Assignment title", required: true }, { name: "groupId", label: "Class", kind: "select" }, { name: "learnerId", label: "One-to-one student", kind: "select" }, { name: "dueAt", label: "Due date", kind: "datetime-local" }, { name: "status", label: "Status", kind: "select", options: [{ label: "Assigned", value: "ASSIGNED" }, { label: "Needs review", value: "NEEDS_REVIEW" }, { label: "Completed", value: "COMPLETED" }] }, { name: "description", label: "Instructions", kind: "textarea", full: true }] },
+  progress: { resource: "progress", title: "Student progress", description: "", singular: "progress update", icon: GraduationCap, columns: [{ key: "learner.name", label: "Student" }, { key: "subject", label: "Subject" }, { key: "metric", label: "Focus" }, { key: "score", label: "Score" }, { key: "note", label: "Observation" }, { key: "recordedAt", label: "Recorded" }], fields: [{ name: "learnerId", label: "Student", kind: "select", required: true }, { name: "subject", label: "Subject", required: true }, { name: "metric", label: "Skill or focus area" }, { name: "score", label: "Progress score (0–100)", kind: "number" }, { name: "note", label: "Observation", kind: "textarea", full: true }] },
 };
 
-const sectionCopy: Record<string, string> = { grades: "A grade can contain several classes, such as Grade 6 with classes 6A and 6B.", learners: "Each student profile brings their goals and progress together.", groups: "Every class belongs to a grade. Add multiple classes to the same grade.", schedule: "Plan one-to-one lessons and classes, then capture attendance as you go.", lessons: "Keep reusable lesson plans close by, so great teaching is easier to repeat.", notes: "Leave a thoughtful note for yourself or another teacher to pick up next time.", assignments: "Give a student a clear next step and keep an eye on due dates.", progress: "Write down the small wins and milestones that show learning is moving forward." };
 
-function valueAt(row: JsonRow, path: string, language: "en" | "vi", t: (text: string) => string) {
+function valueAt(row: JsonRow, path: string, language: "en" | "vi", t: (text: string) => string, timezone = "Asia/Ho_Chi_Minh") {
   if (path === "learners.length") return String(rowCount(row, "learners"));
   if (path === "classes.length") return String(rowCount(row, "classes"));
+  if (path === "period") {
+    const start = row.startDate ? formatMediumDate(String(row.startDate), language, timezone) : "";
+    const end = row.endDate ? formatMediumDate(String(row.endDate), language, timezone) : "";
+    if (start && end) return `${start} – ${end}`;
+    if (start) return t("From {date}").replace("{date}", start);
+    if (end) return t("Until {date}").replace("{date}", end);
+    return "—";
+  }
   const value = path.split(".").reduce<JsonValue>((current, key) => current && typeof current === "object" && !Array.isArray(current) && !(current instanceof Date) ? (current as JsonRow)[key] : undefined, row);
   if (value === null || value === undefined || value === "") return "—";
-  if (value instanceof Date || /At$/.test(path) || path === "startsAt") return new Intl.DateTimeFormat(language === "vi" ? "vi-VN" : "en", { dateStyle: "medium", ...(path === "startsAt" ? { timeStyle: "short" as const } : {}), timeZone: "Asia/Ho_Chi_Minh" }).format(new Date(String(value)));
+  if (value instanceof Date || /At$/.test(path) || path === "startsAt") return path === "startsAt" ? formatDateTime(String(value), language, timezone) : formatMediumDate(String(value), language, timezone);
   if (typeof value === "string" && ["ACTIVE", "ARCHIVED", "SCHEDULED", "COMPLETED", "CANCELLED", "NOT_MARKED", "PRESENT", "ABSENT", "LATE", "EXCUSED", "ASSIGNED", "NEEDS_REVIEW"].includes(value)) return t(value.replaceAll("_", " ").toLowerCase().replace(/\b\w/g, (letter) => letter.toUpperCase()));
   return typeof value === "object" ? "—" : String(value);
 }
 
 function initials(name: string) { return name.split(" ").map((part) => part[0]).join("").slice(0, 2).toUpperCase(); }
+function apiResource(resource: string) {
+  if (resource === "learners") return "students";
+  if (resource === "groups") return "classes";
+  if (resource === "assignments") return "homework";
+  return resource;
+}
+
 function rowCount(row: JsonRow, key: string) { const value = row[key]; return Array.isArray(value) ? value.length : 0; }
-function centerLocalValue(value: string | Date) {
-  const date = new Date(value);
-  const parts = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Ho_Chi_Minh", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(date);
-  const part = (type: string) => parts.find((item) => item.type === type)?.value ?? "00";
-  return `${part("year")}-${part("month")}-${part("day")}T${part("hour")}:${part("minute")}`;
+function centerLocalValue(value: string | Date, timezone = "Asia/Ho_Chi_Minh") {
+  return formatLocalDateTimeInput(value, timezone);
 }
 
 export function WorkspacePage({ section, role }: { section: string; role: string }) {
@@ -66,16 +80,22 @@ export function WorkspacePage({ section, role }: { section: string; role: string
 
 function ResourcePage({ config, role, section }: { config: Config; role: string; section: string }) {
   const { language, t } = useLanguage();
+  const { timezone } = useWorkspaceFormat();
   const { confirm } = useConfirmDialog();
   const [rows, setRows] = useState<JsonRow[]>([]);
   const [lookups, setLookups] = useState<Record<string, JsonRow[]>>({});
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState("ALL");
+  const [classFilter, setClassFilter] = useState("ALL");
   const [scheduleFilter, setScheduleFilter] = useState("upcoming");
   const [sortKey, setSortKey] = useState<string | null>(null);
   const [sortDirection, setSortDirection] = useState<"asc" | "desc">("asc");
   const [page, setPage] = useState(1);
-  const [pageSize] = useState(20);
+  const [pageSize, setPageSize] = useState(20);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [hiddenColumns, setHiddenColumns] = useState<string[]>([]);
+  const [showColumnMenu, setShowColumnMenu] = useState(false);
   const [editing, setEditing] = useState<JsonRow | null>(null);
   const [viewing, setViewing] = useState<JsonRow | null>(null);
   const [rosterGroup, setRosterGroup] = useState<JsonRow | null>(null);
@@ -101,7 +121,7 @@ function ResourcePage({ config, role, section }: { config: Config; role: string;
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const response = await fetch(`/api/v1/${config.resource}`, { cache: "no-store" });
+      const response = await fetch(`/api/v1/${apiResource(config.resource)}`, { cache: "no-store" });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error ?? "Could not load records.");
       setRows((result.data ?? []) as JsonRow[]);
@@ -117,25 +137,61 @@ function ResourcePage({ config, role, section }: { config: Config; role: string;
     const endpoints = needed.some((field) => field === "learnerId") ? ["learners"] : [];
     if (needed.some((field) => field === "groupId")) endpoints.push("groups");
     if (needed.some((field) => field === "gradeId")) endpoints.push("grades");
+    if (needed.some((field) => field === "sessionId")) endpoints.push("sessions");
     if (needed.some((field) => field === "assignedTeacherId" || field === "teacherId")) endpoints.push("team");
     Promise.all(endpoints.map(async (endpoint) => {
-      const response = await fetch(`/api/v1/${endpoint}`, { cache: "no-store" });
+      const response = await fetch(`/api/v1/${apiResource(endpoint)}`, { cache: "no-store" });
       const result = await response.json();
       if (!response.ok) return [endpoint, []] as const;
       return [endpoint, endpoint === "team" ? result.data.map((membership: JsonRow) => ({ id: String((membership.user as JsonRow).id), name: String((membership.user as JsonRow).name), role: membership.role })) : result.data] as const;
     })).then((data) => setLookups(Object.fromEntries(data))).catch(() => undefined);
   }, [fields]);
 
+  const statusOptions = useMemo(() => {
+    if (config.resource === "assignments") return ["ASSIGNED", "NEEDS_REVIEW", "COMPLETED"];
+    if (["learners", "groups", "grades", "lessons"].includes(config.resource)) return ["ACTIVE", "ARCHIVED"];
+    return [];
+  }, [config.resource]);
+
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(`classman-cols-${config.resource}`);
+      if (saved) window.requestAnimationFrame(() => setHiddenColumns(JSON.parse(saved) as string[]));
+    } catch { /* ignore */ }
+  }, [config.resource]);
+
+  const visibleColumns = useMemo(
+    () => config.columns.filter((column) => !hiddenColumns.includes(column.key)),
+    [config.columns, hiddenColumns],
+  );
+
+  function toggleColumn(key: string) {
+    setHiddenColumns((current) => {
+      const next = current.includes(key) ? current.filter((item) => item !== key) : [...current, key];
+      if (next.length >= config.columns.length) return current;
+      try { window.localStorage.setItem(`classman-cols-${config.resource}`, JSON.stringify(next)); } catch { /* ignore */ }
+      return next;
+    });
+  }
+
   const filtered = useMemo(() => {
     const searchLower = search.toLowerCase();
     return rows.filter((row) => {
+      if (statusFilter !== "ALL" && String(row.status ?? "") !== statusFilter) return false;
+      if (config.resource === "assignments" && classFilter !== "ALL") {
+        if (classFilter === "ONE_TO_ONE") {
+          if (row.groupId) return false;
+        } else if (String(row.groupId ?? "") !== classFilter) {
+          return false;
+        }
+      }
       if (!JSON.stringify(row).toLowerCase().includes(searchLower)) return false;
       if (config.resource !== "sessions" || scheduleFilter === "all") return true;
       const date = new Date(String(row.startsAt));
-      if (scheduleFilter === "today") return centerLocalValue(date).slice(0, 10) === centerLocalValue(new Date()).slice(0, 10);
+      if (scheduleFilter === "today") return centerLocalValue(date, timezone).slice(0, 10) === centerLocalValue(new Date(), timezone).slice(0, 10);
       return row.status === "SCHEDULED" && new Date(String(row.endsAt)) >= new Date();
     });
-  }, [rows, search, scheduleFilter, config.resource]);
+  }, [rows, search, statusFilter, classFilter, scheduleFilter, config.resource, timezone]);
 
   const sortValue = (row: JsonRow, key: string) => {
     const parts = key.split(".");
@@ -147,7 +203,12 @@ function ResourcePage({ config, role, section }: { config: Config; role: string;
   };
 
   const sorted = useMemo(() => {
-    if (!sortKey) return filtered;
+    if (!sortKey) {
+      if (config.resource === "assignments") {
+        return [...filtered].sort((a, b) => Number(Boolean(b.groupId)) - Number(Boolean(a.groupId)));
+      }
+      return filtered;
+    }
     return [...filtered].sort((a, b) => {
       const va = sortValue(a, sortKey);
       const vb = sortValue(b, sortKey);
@@ -157,7 +218,7 @@ function ResourcePage({ config, role, section }: { config: Config; role: string;
       const comparison = String(va).localeCompare(String(vb), undefined, { numeric: true });
       return sortDirection === "asc" ? comparison : -comparison;
     });
-  }, [filtered, sortKey, sortDirection]);
+  }, [filtered, sortKey, sortDirection, config.resource]);
 
   const paginated = useMemo(() => {
     const start = (page - 1) * pageSize;
@@ -166,7 +227,7 @@ function ResourcePage({ config, role, section }: { config: Config; role: string;
 
   async function remove(row: JsonRow) {
     if (!(await confirm({ description: t("Delete this {item}? This can’t be undone.", { item: t(config.singular) }), confirmLabel: t("Delete") }))) return;
-    const response = await fetch(`/api/v1/${config.resource}/${row.id}`, { method: "DELETE" });
+    const response = await fetch(`/api/v1/${apiResource(config.resource)}/${row.id}`, { method: "DELETE" });
     const result = response.status === 204 ? {} : await response.json();
     if (!response.ok) { setError(result.error ?? "Could not delete this record."); return; }
     setRows((current) => current.filter((item) => item.id !== row.id));
@@ -174,45 +235,127 @@ function ResourcePage({ config, role, section }: { config: Config; role: string;
     setTimeout(() => setToast(null), TOAST_DELAY_MS);
   }
 
+  async function bulkDelete() {
+    if (!selectedIds.length) return;
+    if (!(await confirm({
+      title: t("Delete {count} selected?", { count: selectedIds.length }),
+      description: t("This permanently removes the selected records. This cannot be undone."),
+      confirmLabel: t("Delete"),
+    }))) return;
+    const results = await Promise.all(selectedIds.map((id) => fetch(`/api/v1/${apiResource(config.resource)}/${id}`, { method: "DELETE" })));
+    const failed = results.filter((res) => !res.ok).length;
+    if (failed) setError(t("{count} item(s) could not be deleted.", { count: failed }));
+    setSelectedIds([]);
+    await load();
+    setToast("deleted");
+    setTimeout(() => setToast(null), TOAST_DELAY_MS);
+  }
+
+  function exportCsv() {
+    const cols = visibleColumns;
+    const escape = (val: string) => `"${val.replaceAll('"', '""')}"`;
+    const header = cols.map((col) => escape(t(col.label))).join(",");
+    const body = sorted.map((row) => cols.map((col) => escape(valueAt(row, col.key, language, t, timezone))).join(",")).join("\n");
+    const blob = new Blob([`${header}\n${body}`], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${apiResource(config.resource)}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  }
+
   async function markAssignment(row: JsonRow) {
     const next = row.status === "COMPLETED" ? "ASSIGNED" : "COMPLETED";
-    const response = await fetch(`/api/v1/assignments/${row.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ status: next, completedAt: next === "COMPLETED" ? new Date().toISOString() : null }) });
+    const response = await fetch(`/api/v1/homework/${row.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ status: next, completedAt: next === "COMPLETED" ? new Date().toISOString() : null }) });
     const result = await response.json();
     if (!response.ok) { setError(result.error ?? "Could not update assignment."); return; }
     await load();
   }
 
   return <main className="page-content">
-    <div className="page-heading"><div><div className="eyebrow">{t("Your teaching workspace")}</div><h1>{t(config.title)}</h1><p>{t(config.description)}</p></div>{canCreate && <Button onClick={() => { setEditing(null); setCreating(true); }}><Plus size={15} /> {t("Add {item}", { item: t(config.singular) })}</Button>}</div>
+    <div className="page-heading"><div><div className="eyebrow">{t("Your teaching workspace")}</div><h1>{t(config.title)}</h1></div>{canCreate && <Button aria-label={t("Add {item}", { item: t(config.singular) })} onClick={() => { setEditing(null); setCreating(true); }}><Plus size={15} /> <span className="capitalize">{t(config.singular)}</span></Button>}</div>
     {error && <div className="auth-error" role="alert" style={{ marginBottom: 14 }}>{t(error)}<Button variant="ghost" size="sm" aria-label={t("Dismiss error")} onClick={() => setError("")}><X size={13} /></Button></div>}
-    {section === "schedule" && <div className="workflow-toolbar"><div className="segmented-control" role="group" aria-label={t("Filter sessions")}>{["upcoming", "today", "all"].map((value) => <Button key={value} variant={scheduleFilter === value ? "default" : "ghost"} size="sm" onClick={() => setScheduleFilter(value)}>{t(value === "upcoming" ? "Upcoming" : value === "today" ? "Today" : "All sessions")}</Button>)}</div><span className="field-hint">{t("Times shown in Vietnam time (UTC+7)")}</span></div>}
+    {section === "schedule" && <div className="workflow-toolbar"><div className="segmented-control" role="group" aria-label={t("Filter sessions")}>{["upcoming", "today", "all"].map((value) => <Button key={value} variant={scheduleFilter === value ? "default" : "ghost"} size="sm" onClick={() => setScheduleFilter(value)}>{t(value === "upcoming" ? "Upcoming" : value === "today" ? "Today" : "All sessions")}</Button>)}</div><span className="field-hint">{timezone}</span></div>}
     <section className="panel">
-      <div className="panel-header"><div><div className="panel-title">{filtered.length} {language === "vi" ? t(config.singular) : `${config.singular}${filtered.length === 1 ? "" : config.resource === "groups" ? "es" : "s"}`}</div><p className="panel-subtitle">{t(sectionCopy[section])}</p></div></div>
-      <div className="section-toolbar" style={{ padding: "0 16px 14px" }}><label className="search-field"><Search size={14} /><Input aria-label={t(`Search ${config.title}…`)} placeholder={t(`Search ${config.title}…`)} value={search} onChange={(event) => setSearch(event.target.value)} /></label>
-        {search || (section === "schedule" && scheduleFilter !== "upcoming") && (
+      <div className="panel-header">
+        <div><h2 className="panel-title">{filtered.length} {language === "vi" ? t(config.singular) : `${config.singular}${filtered.length === 1 ? "" : config.resource === "groups" ? "es" : "s"}`}</h2></div>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative">
+            <Button type="button" variant="outline" size="sm" aria-expanded={showColumnMenu} onClick={() => setShowColumnMenu((open) => !open)}><Columns3 size={14} />{t("Columns")}</Button>
+            {showColumnMenu && (
+              <div className="absolute right-0 top-full z-20 mt-1 w-48 rounded-lg border border-border bg-card p-2 shadow-lg">
+                {config.columns.map((column) => (
+                  <label key={column.key} className="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-sm hover:bg-accent">
+                    <Checkbox checked={!hiddenColumns.includes(column.key)} onCheckedChange={() => toggleColumn(column.key)} />
+                    <span>{t(column.label)}</span>
+                  </label>
+                ))}
+              </div>
+            )}
+          </div>
+          {sorted.length > 0 && <Button type="button" variant="outline" size="sm" onClick={exportCsv}><Download size={14} />{t("Export CSV")}</Button>}
+        </div>
+      </div>
+      <div className="section-toolbar" style={{ padding: "0 16px 14px" }}>
+        <label className="search-field"><Search size={14} /><Input aria-label={t(`Search ${config.title.toLowerCase()}…`)} placeholder={t(`Search ${config.title.toLowerCase()}…`)} value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} /></label>
+        {config.resource === "assignments" && (
+          <Select aria-label={t("Filter by class")} value={classFilter} onChange={(event) => { setClassFilter(event.target.value); setPage(1); }} className="w-[180px]">
+            <option value="ALL">{t("All classes")}</option>
+            {(lookups.groups ?? []).map((group) => <option key={String(group.id)} value={String(group.id)}>{String(group.name)}</option>)}
+            <option value="ONE_TO_ONE">{t("One-to-one")}</option>
+          </Select>
+        )}
+        {statusOptions.length > 0 && (
+          <Select aria-label={t("Filter by status")} value={statusFilter} onChange={(event) => { setStatusFilter(event.target.value); setPage(1); }} className="w-[160px]">
+            <option value="ALL">{t("All statuses")}</option>
+            {statusOptions.map((status) => <option key={status} value={status}>{t(status.replaceAll("_", " ").toLowerCase().replace(/\b\w/g, (letter) => letter.toUpperCase()))}</option>)}
+          </Select>
+        )}
+        {(search || statusFilter !== "ALL" || (config.resource === "assignments" && classFilter !== "ALL") || (section === "schedule" && scheduleFilter !== "upcoming")) && (
           <div className="filter-chips">
             {search && <span className="filter-chip">{t("Search: {query}", { query: search })}<Button variant="ghost" size="sm" onClick={() => setSearch("")} aria-label={t("Clear search")}>×</Button></span>}
+            {statusFilter !== "ALL" && <span className="filter-chip">{t("Status: {status}", { status: t(statusFilter.replaceAll("_", " ").toLowerCase()) })}<Button variant="ghost" size="sm" onClick={() => setStatusFilter("ALL")} aria-label={t("Clear status filter")}>×</Button></span>}
+            {config.resource === "assignments" && classFilter !== "ALL" && <span className="filter-chip">{t("Class")}: {classFilter === "ONE_TO_ONE" ? t("One-to-one") : String(lookups.groups?.find((item) => String(item.id) === classFilter)?.name ?? classFilter)}<Button variant="ghost" size="sm" onClick={() => setClassFilter("ALL")} aria-label={t("Clear class filter")}>×</Button></span>}
             {section === "schedule" && scheduleFilter !== "upcoming" && <span className="filter-chip">{t(scheduleFilter === "today" ? "Filter: today" : "Filter: all sessions")}<Button variant="ghost" size="sm" onClick={() => setScheduleFilter("upcoming")} aria-label={t("Clear filter")}>×</Button></span>}
-            <Button variant="ghost" size="sm" onClick={() => { setSearch(""); setScheduleFilter("upcoming"); }}>{t("Clear all filters")}</Button>
+            <Button variant="ghost" size="sm" onClick={() => { setSearch(""); setStatusFilter("ALL"); setClassFilter("ALL"); setScheduleFilter("upcoming"); }}>{t("Clear all filters")}</Button>
           </div>
         )}
       </div>
+      {selectedIds.length > 0 && (
+        <div className="mx-4 mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/50 px-3 py-2 text-sm">
+          <span><strong>{t("{count} selected", { count: selectedIds.length })}</strong></span>
+          <div className="flex items-center gap-2">
+            <Button type="button" variant="ghost" size="sm" onClick={() => setSelectedIds([])}>{t("Clear selection")}</Button>
+            {manager && <Button type="button" variant="destructive" size="sm" onClick={() => void bulkDelete()}><Trash2 size={13} />{t("Delete selected")}</Button>}
+          </div>
+        </div>
+      )}
       {loading ? (
-        <div className="empty-state"><div className="empty-title">{t("Loading your workspace…")}</div></div>
+        <div className="p-4 space-y-3" aria-busy="true" aria-label={t("Loading your workspace…")}>
+          {[0, 1, 2, 3, 4].map((row) => <div key={row} className="h-10 w-full animate-pulse rounded-md bg-muted" />)}
+        </div>
+      ) : error && rows.length === 0 ? (
+        <div className="empty-state">
+          <div className="empty-title">{t("Could not load records")}</div>
+          <div className="empty-copy">{t(error)}</div>
+          <Button type="button" variant="outline" onClick={() => void load()}>{t("Try again")}</Button>
+        </div>
       ) : filtered.length === 0 ? (
         <div className="empty-state">
           <div className="empty-icon"><config.icon size={19} /></div>
-          <div className="empty-title">{search || rows.length ? t("No matching records") : t(`No ${config.title} yet`)}</div>
-          <div className="empty-copy">{search || rows.length ? t("Try another search or filter.") : t(sectionCopy[section])}</div>
-          {(search || rows.length > 0) && <Button variant="ghost" onClick={() => { setSearch(""); setScheduleFilter("all"); }}>{t("Clear filters")}</Button>}
-          {canCreate && !search && rows.length === 0 && <Button><Plus size={14} /> {t("Add your first {item}", { item: t(config.singular) })}</Button>}
+          <div className="empty-title">{search || statusFilter !== "ALL" || rows.length ? t("No matching records") : t(`No ${config.title.toLowerCase()} yet`)}</div>
+          {(search || statusFilter !== "ALL" || rows.length > 0) && <div className="empty-copy">{t("Try another search or filter.")}</div>}
+          {!(search || statusFilter !== "ALL" || rows.length > 0) && canCreate && <Button onClick={() => { setEditing(null); setCreating(true); }}><Plus size={14} /> <span className="capitalize">{t(config.singular)}</span></Button>}
+          {(search || statusFilter !== "ALL" || rows.length > 0) && <Button variant="ghost" onClick={() => { setSearch(""); setStatusFilter("ALL"); setClassFilter("ALL"); setScheduleFilter("all"); }}>{t("Clear filters")}</Button>}
         </div>
       ) : (
         <>
           <div className="table-wrap"><Table>
             <TableHeader>
               <tr>
-                {config.columns.map((column) => {
+                {manager && <TableHead className="w-10"><Checkbox aria-label={t("Select all rows")} checked={paginated.length > 0 && paginated.every((row) => selectedIds.includes(String(row.id)))} onCheckedChange={(checked) => setSelectedIds(checked ? paginated.map((row) => String(row.id)) : [])} /></TableHead>}
+                {visibleColumns.map((column) => {
                   const active = sortKey === column.key;
                   return (
                     <TableHead key={column.key} aria-sort={active ? (sortDirection === "asc" ? "ascending" : "descending") : "none"}>
@@ -227,11 +370,24 @@ function ResourcePage({ config, role, section }: { config: Config; role: string;
               </tr>
             </TableHeader>
             <TableBody>{paginated.map((row) => <TableRow key={String(row.id)}>
-              {config.columns.map((column, index) => <TableCell key={column.key}>
+              {manager && <TableCell><Checkbox aria-label={t("Select row")} checked={selectedIds.includes(String(row.id))} onCheckedChange={(checked) => setSelectedIds((current) => checked ? [...current, String(row.id)] : current.filter((id) => id !== String(row.id)))} /></TableCell>}
+              {visibleColumns.map((column, index) => <TableCell key={column.key}>
                 {index === 0 && (config.resource === "learners" || config.resource === "groups" || config.resource === "grades") ? (
-                  <div className="person-cell"><div className="person-avatar">{initials(valueAt(row, column.key, language, t))}</div><div><div className="person-name">{config.resource === "learners" ? <Link className="text-link" href={`/learners/${row.id}`}>{valueAt(row, column.key, language, t)}</Link> : config.resource === "groups" ? <Link className="text-link" href={`/groups/${row.id}`}>{valueAt(row, column.key, language, t)}</Link> : valueAt(row, column.key, language, t)}</div><div className="person-sub">{config.resource === "learners" ? valueAt(row, "email", language, t) : config.resource === "grades" ? (rowCount(row, "classes") ? t("{count} classes", { count: rowCount(row, "classes") }) : t("No classes yet")) : rowCount(row, "learners") ? t(rowCount(row, "learners") === 1 ? "{count} student" : "{count} students", { count: rowCount(row, "learners") }) : t("No students yet")}</div></div></div>
-                ) : column.key === "learner.name" && row.group && !row.learner ? (
-                  <span>{String((row.group as JsonRow).name ?? t("Class"))}</span>
+                  <div className="person-cell"><div className="person-avatar">{initials(valueAt(row, column.key, language, t))}</div><div><div className="person-name">{config.resource === "learners" ? <Link className="text-link" href={`/students/${row.id}`}>{valueAt(row, column.key, language, t)}</Link> : config.resource === "groups" ? <Link className="text-link" href={`/classes/${row.id}`}>{valueAt(row, column.key, language, t)}</Link> : <Link className="text-link" href={`/grades/${row.id}`}>{valueAt(row, column.key, language, t)}</Link>}</div><div className="person-sub">{config.resource === "learners" ? valueAt(row, "email", language, t) : config.resource === "grades" ? (rowCount(row, "classes") ? t("{count} classes", { count: rowCount(row, "classes") }) : t("No classes yet")) : rowCount(row, "learners") ? t(rowCount(row, "learners") === 1 ? "{count} student" : "{count} students", { count: rowCount(row, "learners") }) : t("No students yet")}</div></div></div>
+                ) : column.key === "learner.name" && row.group ? (
+                  <Link className="text-link" href={`/classes/${String((row.group as JsonRow).id)}`}>{String((row.group as JsonRow).name ?? t("Class"))}</Link>
+                ) : column.key === "learner.name" && row.learner ? (
+                  <Link className="text-link" href={`/students/${String((row.learner as JsonRow).id)}`}>{String((row.learner as JsonRow).name)}</Link>
+                ) : column.key === "grade.name" && row.grade ? (
+                  <Link className="text-link" href={`/grades/${String((row.grade as JsonRow).id)}`}>{String((row.grade as JsonRow).name)}</Link>
+                ) : column.key === "group.name" && row.group ? (
+                  <Link className="text-link" href={`/classes/${String((row.group as JsonRow).id)}`}>{String((row.group as JsonRow).name)}</Link>
+                ) : column.key === "session.title" && row.session ? (
+                  <Link className="text-link" href={`/sessions/${String((row.session as JsonRow).id)}`}>{String((row.session as JsonRow).title)}</Link>
+                ) : config.resource === "sessions" && (index === 0 || column.key === "title") ? (
+                  <Link className="text-link font-medium" href={`/sessions/${row.id}`}>{valueAt(row, column.key, language, t)}</Link>
+                ) : (index === 0 || (config.resource === "progress" && column.key === "subject")) ? (
+                  <button type="button" className="text-link text-left font-medium" onClick={() => setViewing(row)}>{valueAt(row, column.key, language, t)}</button>
                 ) : column.key === "status" || column.key === "attendance" ? (
                   <Badge variant={["CANCELLED", "ABSENT", "NEEDS_REVIEW"].includes(String(row[column.key])) ? "destructive" : row[column.key] === "ARCHIVED" ? "secondary" : "default"}>{valueAt(row, column.key, language, t)}</Badge>
                 ) : <span>{valueAt(row, column.key, language, t)}</span>}
@@ -245,10 +401,15 @@ function ResourcePage({ config, role, section }: { config: Config; role: string;
               </div></TableCell>
             </TableRow>)}</TableBody>
           </Table></div>
-          {sorted.length > pageSize && (
+          {sorted.length > 0 && (
             <div className="pagination-controls" style={{ padding: "0 16px 16px", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
-              <div className="pagination-info">{t("{start}-{end} of {total} {item}", { start: (page - 1) * pageSize + 1, end: Math.min(page * pageSize, sorted.length), total: sorted.length, item: t(config.singular) })}</div>
+              <div className="pagination-info">{t("{start}-{end} of {total} {item}", { start: (page - 1) * pageSize + 1, end: Math.min(page * pageSize, sorted.length), total: sorted.length, item: language === "vi" ? t(config.singular) : `${t(config.singular)}${sorted.length === 1 ? "" : config.resource === "groups" ? "es" : "s"}` })}</div>
               <div className="pagination-actions" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <Select aria-label={t("Rows per page")} value={String(pageSize)} onChange={(event) => { setPageSize(Number(event.target.value)); setPage(1); }} className="w-[84px]">
+                  <option value="10">10</option>
+                  <option value="20">20</option>
+                  <option value="50">50</option>
+                </Select>
                 <Button variant="ghost" size="sm" disabled={page === 1} onClick={() => setPage(page - 1)} aria-label={t("Previous page")}><ChevronLeft size={13} /></Button>
                 <span className="pagination-page">{page}</span>
                 <Button variant="ghost" size="sm" disabled={page * pageSize >= sorted.length} onClick={() => setPage(page + 1)} aria-label={t("Next page")}><ChevronRight size={13} /></Button>
@@ -258,28 +419,43 @@ function ResourcePage({ config, role, section }: { config: Config; role: string;
         </>
       )}
     </section>
-    {viewing && <RecordDetails config={editorConfig} row={viewing} lookups={lookups} onClose={() => setViewing(null)} />}
+    {viewing && (
+      <RecordDetails
+        config={editorConfig}
+        row={viewing}
+        lookups={lookups}
+        onClose={() => setViewing(null)}
+        onEdit={(manager || ["sessions", "notes", "progress"].includes(config.resource)) ? () => { const target = viewing; setViewing(null); setEditing(target); setCreating(true); } : undefined}
+      />
+    )}
     {rosterGroup && <GroupRosterDialog group={rosterGroup} onClose={() => setRosterGroup(null)} onChanged={() => void load()} />}
     {creating && <RecordModal config={editorConfig} row={editing} lookups={lookups} onClose={() => setCreating(false)} onSaved={async () => { setCreating(false); await load(); setToast("saved"); setTimeout(() => setToast(null), TOAST_DELAY_MS); }} />}
     {toast && <div className="toast" role="status">{t(toast === "deleted" ? "{item} deleted." : "{item} saved.", { item: t(config.singular) })}</div>}
   </main>;
 }
 
-function RecordDetails({ config, row, lookups, onClose }: { config: Config; row: JsonRow; lookups: Record<string, JsonRow[]>; onClose: () => void }) {
+function RecordDetails({ config, row, lookups, onClose, onEdit }: { config: Config; row: JsonRow; lookups: Record<string, JsonRow[]>; onClose: () => void; onEdit?: () => void }) {
   const { language, t } = useLanguage();
   function detail(field: Field) {
     if (field.kind === "datetime-local" && row[field.name]) return new Intl.DateTimeFormat(language === "vi" ? "vi-VN" : "en", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Ho_Chi_Minh" }).format(new Date(String(row[field.name])));
-    const relations: Record<string, string> = { learnerId: "learner", groupId: "group", gradeId: "grade", teacherId: "teacher", assignedTeacherId: "assignedTeacher" };
+    if (field.kind === "date" && row[field.name]) return formatMediumDate(String(row[field.name]), language, "UTC");
+    const relations: Record<string, string> = { learnerId: "learner", groupId: "group", gradeId: "grade", sessionId: "session", teacherId: "teacher", assignedTeacherId: "assignedTeacher" };
     const relation = relations[field.name];
     if (relation) {
       const record = row[relation] as JsonRow | undefined;
-      if (record?.name) return String(record.name);
-      const endpoint = field.name === "learnerId" ? "learners" : field.name === "groupId" ? "groups" : field.name === "gradeId" ? "grades" : "team";
-      return String(lookups[endpoint]?.find((item) => item.id === row[field.name])?.name ?? "—");
+      const endpoint = field.name === "learnerId" ? "learners" : field.name === "groupId" ? "groups" : field.name === "gradeId" ? "grades" : field.name === "sessionId" ? "sessions" : "team";
+      const match = lookups[endpoint]?.find((item) => item.id === row[field.name]);
+      const label = record?.name ? String(record.name) : record?.title ? String(record.title) : String(match?.name ?? match?.title ?? "—");
+      if (label === "—") return label;
+      if (field.name === "learnerId" && row.learnerId) return <Link href={`/students/${String(row.learnerId)}`} className="text-link">{label}</Link>;
+      if (field.name === "groupId" && row.groupId) return <Link href={`/classes/${String(row.groupId)}`} className="text-link">{label}</Link>;
+      if (field.name === "gradeId" && row.gradeId) return <Link href={`/grades/${String(row.gradeId)}`} className="text-link">{label}</Link>;
+      if (field.name === "sessionId" && row.sessionId) return <Link href={`/sessions/${String(row.sessionId)}`} className="text-link">{label}</Link>;
+      return label;
     }
     return valueAt(row, field.name, language, t);
   }
-  return <DialogShell labelledBy="record-details-heading" onClose={onClose}><header className="modal-head"><h2 id="record-details-heading">{t("View details")} · {t(config.singular)}</h2><Button variant="ghost" size="sm" onClick={onClose} aria-label={t("Close")}><X size={17} /></Button></header><div className="modal-body"><dl className="form-grid">{config.fields.map((field) => <div className={`field ${field.full ? "full" : ""}`} key={field.name}><dt>{t(field.label)}</dt><dd style={{ margin: 0, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{detail(field)}</dd></div>)}</dl></div></DialogShell>;
+  return <DialogShell labelledBy="record-details-heading" description={t("Details for {item}.", { item: t(config.singular) })} onClose={onClose}><header className="modal-head"><h2 id="record-details-heading">{t("View details")} · {t(config.singular)}</h2><Button variant="ghost" size="sm" onClick={onClose} aria-label={t("Close")}><X size={17} /></Button></header><div className="modal-body"><dl className="form-grid">{config.fields.map((field) => <div className={`field ${field.full ? "full" : ""}`} key={field.name}><dt>{t(field.label)}</dt><dd style={{ margin: 0, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{detail(field)}</dd></div>)}</dl>{onEdit && <div className="modal-actions"><Button type="button" variant="outline" size="sm" onClick={onEdit}><Pencil size={13} />{t("Edit")}</Button></div>}</div></DialogShell>;
 }
 
 function RecordModal({ config, row, lookups, onClose, onSaved }: { config: Config; row: JsonRow | null; lookups: Record<string, JsonRow[]>; onClose: () => void; onSaved: () => void }) {
@@ -288,15 +464,19 @@ function RecordModal({ config, row, lookups, onClose, onSaved }: { config: Confi
     const initial: JsonRow = { ...(row ?? {}) };
     if (!row) for (const field of config.fields) if (field.options?.length) initial[field.name] = field.options[0].value;
     for (const field of config.fields) if (field.kind === "datetime-local" && (typeof initial[field.name] === "string" || initial[field.name] instanceof Date)) initial[field.name] = centerLocalValue(initial[field.name] as string | Date);
+    for (const field of config.fields) if (field.kind === "date" && (typeof initial[field.name] === "string" || initial[field.name] instanceof Date)) initial[field.name] = new Date(initial[field.name] as string | Date).toISOString().slice(0, 10);
     if (config.resource === "sessions") { initial.learnerId ??= ""; initial.groupId ??= ""; }
     if (config.resource === "assignments") { initial.learnerId ??= ""; initial.groupId ??= ""; }
     return initial;
   });
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [targetType, setTargetType] = useState(row?.groupId ? "groupId" : "learnerId");
+  const [targetType, setTargetType] = useState(row ? (row.groupId ? "groupId" : "learnerId") : config.resource === "assignments" ? "groupId" : "learnerId");
   const hasTarget = config.resource === "sessions" || config.resource === "assignments";
-  const visibleFields = config.fields.filter((field) => !hasTarget || !["learnerId", "groupId"].includes(field.name) || field.name === targetType);
+  const visibleFields = config.fields.filter((field) => {
+    if (config.resource === "learners" && row && field.name === "groupId") return false;
+    return !hasTarget || !["learnerId", "groupId"].includes(field.name) || field.name === targetType;
+  });
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setBusy(true);
@@ -306,7 +486,8 @@ function RecordModal({ config, row, lookups, onClose, onSaved }: { config: Confi
       const payload = recordPayload(config.resource, values, config.fields, Boolean(row));
       if (hasTarget && !payload[targetType]) throw new Error("Choose a student or class.");
       if (config.resource === "sessions" && new Date(String(payload.endsAt)) <= new Date(String(payload.startsAt))) throw new Error("End time must be after start time.");
-      const response = await fetch(`/api/v1/${config.resource}${row ? `/${row.id}` : ""}`, { method: row ? "PATCH" : "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+      if (config.resource === "groups" && payload.startDate && payload.endDate && new Date(String(payload.endDate)) < new Date(String(payload.startDate))) throw new Error("Class end date must be on or after the start date.");
+      const response = await fetch(`/api/v1/${apiResource(config.resource)}${row ? `/${row.id}` : ""}`, { method: row ? "PATCH" : "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error ?? "Could not save this record.");
       onSaved();
@@ -317,11 +498,12 @@ function RecordModal({ config, row, lookups, onClose, onSaved }: { config: Confi
     if (field.name === "learnerId") return (lookups.learners ?? []).map((item) => ({ value: String(item.id), label: String(item.name) }));
     if (field.name === "groupId") return (lookups.groups ?? []).map((item) => ({ value: String(item.id), label: String(item.name) }));
     if (field.name === "gradeId") return (lookups.grades ?? []).map((item) => ({ value: String(item.id), label: String(item.name) }));
+    if (field.name === "sessionId") return (lookups.sessions ?? []).map((item) => ({ value: String(item.id), label: String(item.title) }));
     if (field.name === "assignedTeacherId") return (lookups.team ?? []).map((item) => ({ value: String(item.id), label: String(item.name) }));
     if (field.name === "teacherId") return (lookups.team ?? []).map((item) => ({ value: String(item.id), label: String(item.name) }));
     return field.options ?? [];
   }
-  return <DialogShell labelledBy="record-heading" onClose={onClose}><header className="modal-head"><div><h2 id="record-heading">{t(row ? "Update" : "Add")} {t(config.singular)}</h2><p>{t("Details are saved to your center workspace.")}</p></div><Button variant="ghost" size="sm" onClick={onClose} aria-label={t("Close")}><X size={17} /></Button></header><form onSubmit={submit} className="modal-body"><p className="field-hint">{t("Fields marked * are required.")}</p>{hasTarget && <fieldset className="target-choice"><legend>{t("Who is this for?")}</legend><div className="segmented-control">{["learnerId", "groupId"].map((value) => <Button key={value} type="button" variant={targetType === value ? "default" : "ghost"} size="sm" onClick={() => setTargetType(value)}>{t(value === "learnerId" ? "One student" : "Whole class")}</Button>)}</div></fieldset>}{config.resource === "sessions" && <p className="field-hint">{t("Times shown in Vietnam time (UTC+7)")}</p>}<div className="form-grid">{visibleFields.map((field) => <div className={`field ${field.full ? "full" : ""}`} key={field.name}><Label htmlFor={field.name}>{t(field.label)}{field.required || (hasTarget && field.name === targetType) ? " *" : ""}</Label>{field.kind === "textarea" ? <Textarea id={field.name} value={String(form[field.name] ?? "")} onChange={(event) => setForm({ ...form, [field.name]: event.target.value })} required={field.required || (hasTarget && field.name === targetType)} /> : field.kind === "select" ? <Select id={field.name} value={String(form[field.name] ?? "")} onChange={(event) => setForm({ ...form, [field.name]: event.target.value })} required={field.required || (hasTarget && field.name === targetType)}><option value="">{t("Choose {item}…", { item: t(field.label.toLowerCase()) })}</option>{options(field).map((option) => <option key={option.value} value={option.value}>{t(option.label)}</option>)}</Select> : <Input id={field.name} type={field.kind ?? "text"} step={field.kind === "number" ? "any" : undefined} value={String(form[field.name] ?? "")} onChange={(event) => setForm({ ...form, [field.name]: event.target.value })} required={field.required || (hasTarget && field.name === targetType)} />}{field.kind === "select" && !field.options && options(field).length === 0 && <p className="field-hint">{t("No options available yet.")} <Link href={field.name === "gradeId" ? "/grades" : field.name === "groupId" ? "/groups" : field.name === "learnerId" ? "/learners" : "/team"}>{t(field.name === "gradeId" ? "Set up grades" : field.name === "groupId" ? "Set up classes" : field.name === "learnerId" ? "Check students" : "Check team")}</Link></p>}</div>)}</div>{error && <p className="form-error" role="alert" style={{ marginTop: 12 }}>{t(error)}</p>}<div className="modal-actions"><Button type="button" variant="ghost" size="sm" onClick={onClose}>{t("Cancel")}</Button><Button disabled={busy}>{busy ? t("Saving…") : row ? t("Save changes") : t("Add {item}", { item: t(config.singular) })}</Button></div></form></DialogShell>;
+  return <DialogShell labelledBy="record-heading" description={t("Details are saved to your center workspace.")} onClose={onClose}><header className="modal-head"><div><h2 id="record-heading">{t(row ? "Update" : "Add")} {t(config.singular)}</h2></div><Button variant="ghost" size="sm" onClick={onClose} aria-label={t("Close")}><X size={17} /></Button></header><form onSubmit={submit} className="modal-body">{hasTarget && <fieldset className="target-choice"><legend>{t("Who is this for?")}</legend><div className="segmented-control">{(config.resource === "assignments" ? ["groupId", "learnerId"] : ["learnerId", "groupId"]).map((value) => <Button key={value} type="button" variant={targetType === value ? "default" : "ghost"} size="sm" onClick={() => setTargetType(value)}>{t(value === "learnerId" ? "One student" : "Whole class")}</Button>)}</div></fieldset>}{config.resource === "sessions" && <p className="field-hint">{t("Times shown in Vietnam time (UTC+7)")}</p>}<div className="form-grid">{visibleFields.map((field) => <div className={`field ${field.full ? "full" : ""}`} key={field.name}><Label htmlFor={field.name}>{t(field.label)}{field.required || (hasTarget && field.name === targetType) ? " *" : ""}</Label>{field.kind === "textarea" ? <Textarea id={field.name} value={String(form[field.name] ?? "")} onChange={(event) => setForm({ ...form, [field.name]: event.target.value })} required={field.required || (hasTarget && field.name === targetType)} /> : field.kind === "select" ? <Select id={field.name} value={String(form[field.name] ?? "")} onChange={(event) => setForm({ ...form, [field.name]: event.target.value })} required={field.required || (hasTarget && field.name === targetType)}><option value="">{t("Choose {item}…", { item: t(field.label.toLowerCase()) })}</option>{options(field).map((option) => <option key={option.value} value={option.value}>{t(option.label)}</option>)}</Select> : <Input id={field.name} type={field.kind ?? "text"} step={field.kind === "number" ? "any" : undefined} value={String(form[field.name] ?? "")} onChange={(event) => setForm({ ...form, [field.name]: event.target.value })} required={field.required || (hasTarget && field.name === targetType)} />}{field.kind === "select" && !field.options && options(field).length === 0 && <p className="field-hint">{t("No options available yet.")} <Link href={field.name === "gradeId" ? "/grades" : field.name === "groupId" ? "/classes" : field.name === "learnerId" ? "/students" : "/team"}>{t(field.name === "gradeId" ? "Set up grades" : field.name === "groupId" ? "Set up classes" : field.name === "learnerId" ? "Check students" : "Check team")}</Link></p>}</div>)}</div>{error && <p className="form-error" role="alert" style={{ marginTop: 12 }}>{t(error)}</p>}<div className="modal-actions"><Button type="button" variant="ghost" size="sm" onClick={onClose}>{t("Cancel")}</Button><Button disabled={busy}>{busy ? t("Saving…") : row ? t("Save changes") : t("Add")}</Button></div></form></DialogShell>;
 }
 
 function GroupRosterDialog({ group, onClose, onChanged }: { group: JsonRow; onClose: () => void; onChanged: () => void }) {
@@ -332,7 +514,7 @@ function GroupRosterDialog({ group, onClose, onChanged }: { group: JsonRow; onCl
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const load = useCallback(async () => {
-    const [groupResponse, learnersResponse] = await Promise.all([fetch(`/api/v1/groups/${group.id}/learners`), fetch("/api/v1/learners")]);
+    const [groupResponse, learnersResponse] = await Promise.all([fetch(`/api/v1/classes/${group.id}/students`), fetch("/api/v1/students")]);
     const [groupResult, learnersResult] = await Promise.all([groupResponse.json(), learnersResponse.json()]);
       if (!groupResponse.ok) throw new Error(groupResult.error ?? "Could not load class roster.");
       if (!learnersResponse.ok) throw new Error(learnersResult.error ?? "Could not load students.");
@@ -344,7 +526,7 @@ function GroupRosterDialog({ group, onClose, onChanged }: { group: JsonRow; onCl
     if (!learnerId) return;
     setBusy(true); setError("");
     try {
-      const response = await fetch(`/api/v1/groups/${group.id}/learners`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ learnerId }) });
+      const response = await fetch(`/api/v1/classes/${group.id}/students`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ learnerId }) });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error ?? "Could not add student.");
       setLearnerId(""); await load(); onChanged();
@@ -352,17 +534,19 @@ function GroupRosterDialog({ group, onClose, onChanged }: { group: JsonRow; onCl
     finally { setBusy(false); }
   }
   async function removeLearner(id: string) {
-    const response = await fetch(`/api/v1/groups/${group.id}/learners?learnerId=${encodeURIComponent(id)}`, { method: "DELETE" });
+    const response = await fetch(`/api/v1/classes/${group.id}/students?learnerId=${encodeURIComponent(id)}`, { method: "DELETE" });
     const result = response.status === 204 ? {} : await response.json();
     if (!response.ok) setError(result.error ?? "Could not remove student."); else { await load(); onChanged(); }
   }
-  return <DialogShell labelledBy="roster-heading" onClose={onClose}><header className="modal-head"><div><h2 id="roster-heading">{String(group.name)} · {t("Class roster")}</h2><p>{t("Add students who belong to this class.")}</p></div><Button variant="ghost" size="sm" onClick={onClose} aria-label={t("Close")}><X size={17} /></Button></header><div className="modal-body"><div className="field"><Label htmlFor="roster-learner">{t("Add a student")}</Label><div style={{ display: "flex", gap: 8 }}><Select id="roster-learner" value={learnerId} onChange={(event) => setLearnerId(event.target.value)}><option value="">{t("Choose a student…")}</option>{available.map((learner) => <option key={String(learner.id)} value={String(learner.id)}>{String(learner.name)}</option>)}</Select><Button type="button" disabled={busy || !learnerId} onClick={() => void addLearner()}><Plus size={14} /> {t("Add")}</Button></div></div>{error && <p className="form-error" style={{ marginTop: 10 }}>{t(error)}</p>}<div style={{ marginTop: 18 }}><div className="panel-title" style={{ marginBottom: 8 }}>{t("Current students · {count}", { count: learners.length })}</div>{learners.length ? learners.map((learner) => <div className="team-row" key={String(learner.id)} style={{ paddingLeft: 0, paddingRight: 0 }}><div className="person-avatar">{initials(String(learner.name))}</div><div className="team-info"><strong>{String(learner.name)}</strong><span>{String(learner.level ?? t("Level not set"))}</span></div><Button variant="ghost" size="sm" aria-label={t("Remove {name} from class", { name: String(learner.name) })} onClick={() => void removeLearner(String(learner.id))}><Trash2 size={13} /></Button></div>) : <p className="panel-subtitle">{t("No students in this class yet.")}</p>}</div></div></DialogShell>;
+  return <DialogShell labelledBy="roster-heading" description={t("Add students who belong to this class.")} onClose={onClose}><header className="modal-head"><div><h2 id="roster-heading">{String(group.name)} · {t("Class roster")}</h2></div><Button variant="ghost" size="sm" onClick={onClose} aria-label={t("Close")}><X size={17} /></Button></header><div className="modal-body"><div className="field"><Label htmlFor="roster-learner">{t("Add a student")}</Label><div style={{ display: "flex", gap: 8 }}><Select id="roster-learner" value={learnerId} onChange={(event) => setLearnerId(event.target.value)}><option value="">{t("Choose a student…")}</option>{available.map((learner) => <option key={String(learner.id)} value={String(learner.id)}>{String(learner.name)}</option>)}</Select><Button type="button" disabled={busy || !learnerId} onClick={() => void addLearner()}><Plus size={14} /> {t("Add")}</Button></div></div>{error && <p className="form-error" style={{ marginTop: 10 }}>{t(error)}</p>}<div style={{ marginTop: 18 }}><div className="panel-title" style={{ marginBottom: 8 }}>{t("Current students · {count}", { count: learners.length })}</div>{learners.length ? learners.map((learner) => <div className="team-row" key={String(learner.id)} style={{ paddingLeft: 0, paddingRight: 0 }}><div className="person-avatar">{initials(String(learner.name))}</div><div className="team-info"><strong>{String(learner.name)}</strong><span>{String(learner.level ?? t("Level not set"))}</span></div><Button variant="ghost" size="sm" aria-label={t("Remove {name} from class", { name: String(learner.name) })} onClick={() => void removeLearner(String(learner.id))}><Trash2 size={13} /></Button></div>) : <p className="panel-subtitle">{t("No students yet")}</p>}</div></div></DialogShell>;
 }
 
 function TeamPage({ role }: { role: string }) {
   const { t } = useLanguage();
   const { confirm } = useConfirmDialog();
   const [team, setTeam] = useState<JsonRow[]>([]);
+  const [memberSearch, setMemberSearch] = useState("");
+  const [memberRoleFilter, setMemberRoleFilter] = useState("ALL");
   const [email, setEmail] = useState("");
   const [inviteRole, setInviteRole] = useState("TEACHER");
   const [busy, setBusy] = useState(false);
@@ -397,10 +581,10 @@ function TeamPage({ role }: { role: string }) {
     const result = response.status === 204 ? {} : await response.json();
     if (!response.ok) setError(result.error ?? "Could not remove this team member."); else await load();
   }
-  return <main className="page-content"><div className="page-heading"><div><div className="eyebrow">{t("Center workspace")}</div><h1>{t("Your teaching team")}</h1><p>{t("Bring your center’s people together, with the right access for each role.")}</p></div></div>
-    {error && <div role="alert" className="auth-error" style={{ marginBottom: 14 }}>{t(error)}</div>}{message && <div role="status" className="auth-error" style={{ color: "#386d52", background: "#edf5ef", marginBottom: 14 }}>{t("Invitation sent to {email}.", { email: message })}</div>}
-    <div className="dashboard-grid" style={{ gridTemplateColumns: "minmax(0,1.3fr) minmax(270px,.7fr)" }}><section className="panel"><div className="panel-header"><div><div className="panel-title">{t("Center members")}</div><p className="panel-subtitle">{t("Owners and managers see all center records. Teachers see their assignments.")}</p></div><Badge>{t(team.length === 1 ? "{count} member" : "{count} members", { count: team.length })}</Badge></div>{team.map((member) => { const user = (member.user ?? {}) as JsonRow; const userId = String(user.id ?? ""); const userName = String(user.name ?? t("Team member")); const userEmail = String(user.email ?? ""); const memberRole = String(member.role ?? "TEACHER"); return <div className="team-row" key={String(member.id)}><div className="profile-avatar">{initials(userName)}</div><div className="team-info"><strong>{userName}</strong><span>{userEmail}</span></div>{memberRole === "OWNER" ? <Badge>{t("Owner")}</Badge> : manager ? <><Select aria-label={t("Role for {name}", { name: userName })} value={memberRole} onChange={(event) => void changeRole(userId, event.target.value)}><option value="MANAGER">{t("Manager")}</option><option value="TEACHER">{t("Teacher")}</option></Select><Button variant="ghost" size="sm" aria-label={t("Remove {name}", { name: userName })} onClick={() => void remove(userId, userName)}><Trash2 size={13} /></Button></> : <Badge variant="secondary">{t(memberRole.toLowerCase())}</Badge>}</div>; })}</section>
-      {manager ? <section className="panel"><div className="panel-header"><div><div className="panel-title">{t("Invite a colleague")}</div><p className="panel-subtitle">{t("They’ll get a secure link that expires in seven days.")}</p></div><UserPlus size={17} color="var(--green)" /></div><form onSubmit={invite} className="message-form"><div className="form-grid"><div className="field"><Label htmlFor="invite-email">{t("Email address")}</Label><Input id="invite-email" type="email" value={email} onChange={(event) => setEmail(event.target.value)} required placeholder={t("colleague@example.com")} /></div><div className="field"><Label htmlFor="invite-role">{t("Role")}</Label><Select id="invite-role" value={inviteRole} onChange={(event) => setInviteRole(event.target.value)}><option value="TEACHER">{t("Teacher")}</option><option value="MANAGER">{t("Manager")}</option></Select></div></div><div className="form-actions"><Button type="submit" className="button-primary" disabled={busy}><Send size={13} />{busy ? t("Sending…") : t("Send invitation")}</Button></div></form></section> : <section className="panel settings-card"><h3>{t("Working together")}</h3><p>{t("Your center manager can invite colleagues and manage team access.")}</p></section>}</div>
+  return <main className="page-content"><div className="page-heading"><div><div className="eyebrow">{t("Center workspace")}</div><h1>{t("Your teaching team")}</h1></div></div>
+    {error && <div role="alert" className="auth-error" style={{ marginBottom: 14 }}>{t(error)}</div>}{message && <div role="status" className="transfer-notice" style={{ marginBottom: 14 }}>{t("Invitation sent to {email}.", { email: message })}</div>}
+    <div className="dashboard-grid" style={{ gridTemplateColumns: "minmax(0,1.3fr) minmax(270px,.7fr)" }}><section className="panel"><div className="panel-header"><div><h2 className="panel-title">{t("Center members")}</h2></div><Badge>{t(team.length === 1 ? "{count} member" : "{count} members", { count: team.length })}</Badge></div><div className="section-toolbar" style={{ padding: "0 16px 12px" }}><label className="search-field"><Search size={14} /><Input aria-label={t("Search team members")} placeholder={t("Search members…")} value={memberSearch} onChange={(event) => setMemberSearch(event.target.value)} /></label><Select aria-label={t("Filter by role")} value={memberRoleFilter} onChange={(event) => setMemberRoleFilter(event.target.value)} className="w-[140px]"><option value="ALL">{t("All roles")}</option><option value="OWNER">{t("Owner")}</option><option value="MANAGER">{t("Manager")}</option><option value="TEACHER">{t("Teacher")}</option></Select></div>{team.filter((member) => { const memberRole = String(member.role ?? "TEACHER"); if (memberRoleFilter !== "ALL" && memberRole !== memberRoleFilter) return false; if (!memberSearch.trim()) return true; const user = (member.user ?? {}) as JsonRow; const query = memberSearch.toLowerCase(); return String(user.name ?? "").toLowerCase().includes(query) || String(user.email ?? "").toLowerCase().includes(query); }).map((member) => { const user = (member.user ?? {}) as JsonRow; const userId = String(user.id ?? ""); const userName = String(user.name ?? t("Team member")); const userEmail = String(user.email ?? ""); const memberRole = String(member.role ?? "TEACHER"); return <div className="team-row" key={String(member.id)}><div className="profile-avatar">{initials(userName)}</div><div className="team-info"><strong>{userName}</strong><span>{userEmail}</span></div>{memberRole === "OWNER" ? <Badge>{t("Owner")}</Badge> : manager ? <><Select aria-label={t("Role for {name}", { name: userName })} value={memberRole} onChange={(event) => void changeRole(userId, event.target.value)}><option value="MANAGER">{t("Manager")}</option><option value="TEACHER">{t("Teacher")}</option></Select><Button variant="ghost" size="sm" aria-label={t("Remove {name}", { name: userName })} onClick={() => void remove(userId, userName)}><Trash2 size={13} /></Button></> : <Badge variant="secondary">{t(memberRole.toLowerCase())}</Badge>}</div>; })}</section>
+      {manager ? <section className="panel"><div className="panel-header"><div><div className="panel-title">{t("Invite a colleague")}</div><p className="panel-subtitle">{t("They’ll get a secure link that expires in seven days.")}</p></div><UserPlus size={17} color="var(--green)" /></div><form onSubmit={invite} className="message-form"><div className="form-grid"><div className="field full"><Label htmlFor="invite-email">{t("Email address")}</Label><Input id="invite-email" type="email" value={email} onChange={(event) => setEmail(event.target.value)} required placeholder={t("colleague@example.com")} /></div><div className="field full"><Label htmlFor="invite-role">{t("Role")}</Label><Select id="invite-role" value={inviteRole} onChange={(event) => setInviteRole(event.target.value)}><option value="TEACHER">{t("Teacher")}</option><option value="MANAGER">{t("Manager")}</option></Select></div></div><div className="form-actions"><Button type="submit" loading={busy}><Send size={13} />{busy ? t("Sending…") : t("Send invitation")}</Button></div></form></section> : <section className="panel settings-card"><h3>{t("Working together")}</h3></section>}</div>
   </main>;
 }
 
@@ -408,5 +592,5 @@ function SettingsPage() {
   const { t } = useLanguage();
   const [center, setCenter] = useState<JsonRow | null>(null);
   useEffect(() => { fetch("/api/v1/setup").then((response) => response.json()).then((result) => setCenter(result.center)).catch(() => undefined); }, []);
-  return <main className="page-content"><div className="page-heading"><div><div className="eyebrow">{t("Center workspace")}</div><h1>{t("Center settings")}</h1><p>{t("A few details about how your workspace is set up.")}</p></div></div><section className="panel settings-card" style={{ maxWidth: 620 }}><h3>{t("Workspace details")}</h3><p>{t("These details are used across your teaching workspace.")}</p><div className="settings-line"><span>{t("Center name")}</span><strong>{String(center?.name ?? t("Loading…"))}</strong></div><div className="settings-line"><span>{t("Default timezone")}</span><strong>{String(center?.timezone ?? "Asia/Ho_Chi_Minh")}</strong></div><div className="settings-line"><span>{t("Access model")}</span><strong>{t("Shared center")}</strong></div><div className="settings-line"><span>{t("Teaching records")}</span><strong>{t("Private to your center")}</strong></div></section></main>;
+  return <main className="page-content"><div className="page-heading"><div><div className="eyebrow">{t("Center workspace")}</div><h1>{t("Center settings")}</h1></div></div><section className="panel settings-card" style={{ maxWidth: 620 }}><h3>{t("Workspace details")}</h3><div className="settings-line"><span>{t("Center name")}</span><strong>{String(center?.name ?? t("Loading…"))}</strong></div><div className="settings-line"><span>{t("Default timezone")}</span><strong>{String(center?.timezone ?? "Asia/Ho_Chi_Minh")}</strong></div><div className="settings-line"><span>{t("Access model")}</span><strong>{t("Shared center")}</strong></div><div className="settings-line"><span>{t("Teaching records")}</span><strong>{t("Private to your center")}</strong></div></section></main>;
 }

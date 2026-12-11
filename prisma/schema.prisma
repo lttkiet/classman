@@ -109,10 +109,13 @@ model User {
   email                    String               @unique
   emailVerified            Boolean              @default(false)
   image                    String?
+  twoFactorEnabled         Boolean              @default(false)
+  notificationPreferences  Json?
   createdAt                DateTime             @default(now())
   updatedAt                DateTime             @updatedAt
   sessions                 Session[]            @relation("AuthSessionUser")
   accounts                 Account[]
+  twoFactors               TwoFactor[]
   membership               Membership?
   assignedLearners         Learner[]            @relation("LearnerTeacher")
   taughtSessions           TeachingSession[]    @relation("SessionTeacher")
@@ -168,6 +171,17 @@ model Account {
   @@index([userId])
 }
 
+model TwoFactor {
+  id                      String   @id @default(cuid())
+  secret                  String
+  backupCodes             String
+  userId                  String   @unique
+  verified                Boolean  @default(true)
+  failedVerificationCount Int      @default(0)
+  lockedUntil             DateTime?
+  user                    User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
 model Verification {
   id         String   @id @default(cuid())
   identifier String
@@ -185,9 +199,14 @@ model Center {
   name              String
   timezone          String               @default("Asia/Ho_Chi_Minh")
   mode              CenterMode           @default(MANAGED)
-  currency          String               @default("VND")
-  locale            String               @default("en")
-  createdAt         DateTime             @default(now())
+  currency                 String               @default("VND")
+  locale                   String               @default("en")
+  passwordMinLength        Int                  @default(8)
+  passwordRequireUppercase Boolean              @default(false)
+  passwordRequireLowercase Boolean              @default(false)
+  passwordRequireNumber    Boolean              @default(false)
+  passwordRequireSpecial   Boolean              @default(false)
+  createdAt                DateTime             @default(now())
   updatedAt         DateTime             @updatedAt
   memberships       Membership[]
   learners          Learner[]
@@ -217,16 +236,21 @@ model Center {
 }
 
 model Grade {
-  id          String            @id @default(cuid())
-  centerId    String
-  name        String
-  description String?
-  status      RecordStatus      @default(ACTIVE)
-  createdAt   DateTime          @default(now())
+  id                String            @id @default(cuid())
+  centerId          String
+  name              String
+  description       String?
+  status            RecordStatus      @default(ACTIVE)
+  tuitionType       TuitionType?
+  tuitionAmount     Int?
+  tuitionPeriodType String?
+  tuitionCredits    Int?
+  createdAt         DateTime          @default(now())
   updatedAt   DateTime          @updatedAt
   center      Center            @relation(fields: [centerId], references: [id], onDelete: Cascade)
   classes     TeachingGroup[]
   documents   LibraryDocument[]
+  lessons     Lesson[]
 
   @@unique([centerId, name])
   @@index([centerId, status])
@@ -290,8 +314,14 @@ model TeachingGroup {
   subject          String?
   level            String?
   description      String?
-  status           RecordStatus      @default(ACTIVE)
-  createdAt        DateTime          @default(now())
+  startDate         DateTime?
+  endDate           DateTime?
+  status            RecordStatus      @default(ACTIVE)
+  tuitionType       TuitionType?
+  tuitionAmount     Int?
+  tuitionPeriodType String?
+  tuitionCredits    Int?
+  createdAt         DateTime          @default(now())
   updatedAt        DateTime          @updatedAt
   center           Center            @relation(fields: [centerId], references: [id], onDelete: Cascade)
   grade            Grade?            @relation(fields: [gradeId], references: [id], onDelete: SetNull)
@@ -304,6 +334,7 @@ model TeachingGroup {
   schedulePatterns SchedulePattern[]
   materials        Material[]
   transferRequests TransferRequest[]
+  lessons          Lesson[]
 
   @@unique([centerId, name])
   @@index([centerId, status])
@@ -466,19 +497,25 @@ model SessionCover {
 }
 
 model Lesson {
-  id        String       @id @default(cuid())
+  id        String         @id @default(cuid())
   centerId  String
+  gradeId   String?
+  groupId   String?
   title     String
   subject   String?
   level     String?
   content   String?
   materials String?
-  status    RecordStatus @default(ACTIVE)
-  createdAt DateTime     @default(now())
-  updatedAt DateTime     @updatedAt
-  center    Center       @relation(fields: [centerId], references: [id], onDelete: Cascade)
+  status    RecordStatus   @default(ACTIVE)
+  createdAt DateTime       @default(now())
+  updatedAt DateTime       @updatedAt
+  center    Center         @relation(fields: [centerId], references: [id], onDelete: Cascade)
+  grade     Grade?         @relation(fields: [gradeId], references: [id], onDelete: SetNull)
+  group     TeachingGroup? @relation(fields: [groupId], references: [id], onDelete: SetNull)
 
   @@index([centerId, status])
+  @@index([gradeId])
+  @@index([groupId])
 }
 
 model LessonNote {
@@ -489,7 +526,7 @@ model LessonNote {
   sessionId  String?
   title      String
   content    String
-  visibility String           @default("PRIVATE")
+  visibility String           @default("SHARED")
   createdAt  DateTime         @default(now())
   updatedAt  DateTime         @updatedAt
   center     Center           @relation(fields: [centerId], references: [id], onDelete: Cascade)
@@ -627,11 +664,14 @@ model Payment {
   method         PaymentMethod
   reference      String?
   note           String?
-  recordedById   String
-  recordedAt     DateTime            @default(now())
-  reversedAt     DateTime?
-  reversalReason String?
-  createdAt      DateTime            @default(now())
+  recordedById     String
+  recordedAt       DateTime            @default(now())
+  reversedAt       DateTime?
+  reversalReason   String?
+  proofFileName    String?
+  proofContentType String?
+  proofData        Bytes?
+  createdAt        DateTime            @default(now())
   center         Center              @relation(fields: [centerId], references: [id], onDelete: Cascade)
   learner        Learner             @relation(fields: [learnerId], references: [id], onDelete: Cascade)
   recordedBy     User                @relation(fields: [recordedById], references: [id], onDelete: Restrict)

@@ -27,6 +27,25 @@ const delegates: Record<ResourceName, Delegate> = {
   progress: db.progressUpdate as unknown as Delegate,
 };
 
+function parseOptionalDateInput(value: unknown): Date | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null || value === "") return null;
+  const text = String(value);
+  return /^\d{4}-\d{2}-\d{2}$/.test(text) ? new Date(`${text}T00:00:00.000Z`) : new Date(text);
+}
+
+function normalizeGroupPeriod(data: Record<string, unknown>, existingStart?: Date | null, existingEnd?: Date | null) {
+  const nextStart = parseOptionalDateInput(data.startDate);
+  const nextEnd = parseOptionalDateInput(data.endDate);
+  if (nextStart !== undefined) data.startDate = nextStart;
+  if (nextEnd !== undefined) data.endDate = nextEnd;
+  const effectiveStart = nextStart !== undefined ? nextStart : existingStart ?? null;
+  const effectiveEnd = nextEnd !== undefined ? nextEnd : existingEnd ?? null;
+  if (effectiveStart && effectiveEnd && effectiveEnd < effectiveStart) {
+    throw new WorkspaceError("Class end date must be on or after the start date.", 422);
+  }
+}
+
 function teacherScope(resource: ResourceName, userId: string): Filter {
   switch (resource) {
     case "grades":
@@ -91,11 +110,23 @@ export async function listResource(ctx: WorkspaceContext, resource: ResourceName
       };
       break;
     case "notes":
+      include = {
+        learner: true,
+        session: { select: { id: true, title: true, startsAt: true } },
+        teacher: { select: { id: true, name: true } },
+      };
+      break;
     case "progress":
-      include = { learner: true, teacher: { select: { name: true } } };
+      include = { learner: true, teacher: { select: { id: true, name: true } } };
       break;
     case "assignments":
       include = { learner: true, group: true, targets: { include: { learner: { select: { id: true, name: true } } } } };
+      break;
+    case "lessons":
+      include = {
+        grade: { select: { id: true, name: true } },
+        group: { select: { id: true, name: true } },
+      };
       break;
   }
 
@@ -119,6 +150,29 @@ export async function createResource(ctx: WorkspaceContext, resource: ResourceNa
   if (resource === "learners") {
     if (ctx.membership.role === "TEACHER") data.assignedTeacherId = ctx.user.id;
     if (data.assignedTeacherId) await requireMember(ctx, String(data.assignedTeacherId), "TEACHER");
+    const groupId = data.groupId ? String(data.groupId) : "";
+    if (!groupId) throw new WorkspaceError("A student must belong to at least one class.", 422);
+    await requireGroup(ctx, groupId);
+    const group = await db.teachingGroup.findFirst({
+      where: { id: groupId, centerId: ctx.center.id },
+      select: { id: true, mainTeacherId: true },
+    });
+    if (!group) throw new WorkspaceError("Class not found.", 404);
+    delete data.groupId;
+    return db.$transaction(async (tx) => {
+      const learner = await tx.learner.create({ data: { ...data, centerId: ctx.center.id } as never });
+      await tx.groupLearner.create({ data: { groupId: group.id, learnerId: learner.id } });
+      await tx.enrolment.create({
+        data: {
+          centerId: ctx.center.id,
+          learnerId: learner.id,
+          groupId: group.id,
+          teacherId: group.mainTeacherId ?? (data.assignedTeacherId ? String(data.assignedTeacherId) : ctx.user.id),
+          status: "ACTIVE",
+        },
+      });
+      return learner;
+    });
   }
 
   if (resource === "groups") {
@@ -126,6 +180,7 @@ export async function createResource(ctx: WorkspaceContext, resource: ResourceNa
     else if (!data.mainTeacherId) data.mainTeacherId = ctx.user.id;
     if (data.mainTeacherId) await requireMember(ctx, String(data.mainTeacherId));
     if (data.gradeId) await requireGrade(ctx, String(data.gradeId));
+    normalizeGroupPeriod(data);
   }
 
   if (resource === "sessions") {
@@ -157,7 +212,10 @@ export async function createResource(ctx: WorkspaceContext, resource: ResourceNa
   if (resource === "notes" || resource === "progress") {
     data.teacherId = ctx.user.id;
     await requireLearner(ctx, String(data.learnerId));
-    if (resource === "notes" && data.sessionId) await requireSessionForLearner(ctx, String(data.sessionId), String(data.learnerId));
+    if (resource === "notes") {
+      if (data.sessionId === "") data.sessionId = null;
+      if (data.sessionId) await requireSessionForLearner(ctx, String(data.sessionId), String(data.learnerId));
+    }
   }
 
   if (resource === "assignments") {
@@ -184,6 +242,13 @@ export async function createResource(ctx: WorkspaceContext, resource: ResourceNa
     });
   }
 
+  if (resource === "lessons") {
+    if (data.gradeId === "") data.gradeId = null;
+    if (data.groupId === "") data.groupId = null;
+    if (data.gradeId) await requireGrade(ctx, String(data.gradeId));
+    if (data.groupId) await requireAnyGroup(ctx, String(data.groupId));
+  }
+
   return delegates[resource].create({ data: { ...data, centerId: ctx.center.id } });
 }
 
@@ -207,14 +272,26 @@ export async function updateResource(ctx: WorkspaceContext, resource: ResourceNa
     if (!canManageClass(ctx.membership.role, ctx.user.id, current.mainTeacherId as string | null)) throw new WorkspaceError("This class is not assigned to you.", 403);
     delete data.mainTeacherId;
   }
-  if (resource === "groups" && data.mainTeacherId) await requireMember(ctx, String(data.mainTeacherId));
-  if (resource === "groups" && data.gradeId) await requireGrade(ctx, String(data.gradeId));
+  if (resource === "groups") {
+    if (data.mainTeacherId) await requireMember(ctx, String(data.mainTeacherId));
+    if (data.gradeId) await requireGrade(ctx, String(data.gradeId));
+    normalizeGroupPeriod(data, current.startDate as Date | null | undefined, current.endDate as Date | null | undefined);
+  }
+  if (resource === "lessons") {
+    if (data.gradeId === "") data.gradeId = null;
+    if (data.groupId === "") data.groupId = null;
+    if (data.gradeId) await requireGrade(ctx, String(data.gradeId));
+    if (data.groupId) await requireAnyGroup(ctx, String(data.groupId));
+  }
 
   if ((resource === "notes" || resource === "progress") && ctx.membership.role === "TEACHER" && current.teacherId !== ctx.user.id) {
     throw new WorkspaceError("You can only update your own records.", 403);
   }
 
   if (resource === "sessions") {
+    if (ctx.membership.role === "TEACHER" && current.teacherId !== ctx.user.id) {
+      throw new WorkspaceError("A substitute cannot change this session.", 403);
+    }
     if (!hasValidSessionWindow(data.startsAt ?? current.startsAt, data.endsAt ?? current.endsAt)) {
       throw new WorkspaceError("End time must be after start time.", 422);
     }
@@ -355,6 +432,17 @@ function scopeFor(ctx: WorkspaceContext, resource: ResourceName): Filter {
   return ctx.membership.role === "TEACHER" ? teacherScope(resource, ctx.user.id) : {};
 }
 
+const resourceAliases: Record<string, ResourceName> = {
+  students: "learners",
+  classes: "groups",
+  homework: "assignments",
+};
+
+export function resolveResourceName(value: string): ResourceName | null {
+  if (Object.hasOwn(resourceSchemas, value)) return value as ResourceName;
+  return resourceAliases[value] ?? null;
+}
+
 export function isResourceName(value: string): value is ResourceName {
   return Object.hasOwn(resourceSchemas, value);
 }
@@ -375,7 +463,7 @@ export async function updateCenterRole(ctx: WorkspaceContext, userId: string, ro
 
 export async function centerStaff(ctx: WorkspaceContext) {
   if (!isManager(ctx.membership.role)) throw new WorkspaceError("Managers are required to view staff.", 403);
-  return db.membership.findMany({ where: { centerId: ctx.center.id }, include: { user: { select: { id: true, name: true, email: true } } }, orderBy: { createdAt: "asc" } });
+  return db.membership.findMany({ where: { centerId: ctx.center.id }, include: { user: { select: { id: true, name: true, email: true, emailVerified: true } } }, orderBy: { createdAt: "asc" } });
 }
 
 export async function removeStaff(ctx: WorkspaceContext, userId: string) {
@@ -397,13 +485,13 @@ export async function removeStaff(ctx: WorkspaceContext, userId: string) {
 export async function addGroupLearner(ctx: WorkspaceContext, groupId: string, learnerId: string) {
   if (!(await teacherCanManageGroup(ctx, groupId))) throw new WorkspaceError("Managers are required to manage class rosters.", 403);
   await requireGroup(ctx, groupId);
-  const learner = await db.learner.findFirst({ where: { id: learnerId, centerId: ctx.center.id } });
+  const learner = await db.learner.findFirst({ where: { id: learnerId, centerId: ctx.center.id, status: "ACTIVE" } });
   if (!learner) throw new WorkspaceError("Student not found in this center.", 404);
-  const group = await db.teachingGroup.findFirst({ where: { id: groupId, centerId: ctx.center.id }, select: { subject: true, level: true } });
+  const group = await db.teachingGroup.findFirst({ where: { id: groupId, centerId: ctx.center.id }, select: { subject: true, level: true, mainTeacherId: true } });
   return db.$transaction(async (tx) => {
     const link = await tx.groupLearner.upsert({ where: { groupId_learnerId: { groupId, learnerId } }, create: { groupId, learnerId }, update: {} });
     const existing = await tx.enrolment.findFirst({ where: { centerId: ctx.center.id, learnerId, groupId, status: "ACTIVE" } });
-    if (!existing) await tx.enrolment.create({ data: { centerId: ctx.center.id, learnerId, groupId, subject: group?.subject ?? null, level: group?.level ?? null, createdById: ctx.user.id } });
+    if (!existing) await tx.enrolment.create({ data: { centerId: ctx.center.id, learnerId, groupId, teacherId: group?.mainTeacherId ?? ctx.user.id, subject: group?.subject ?? null, level: group?.level ?? null, createdById: ctx.user.id } });
     return link;
   });
 }

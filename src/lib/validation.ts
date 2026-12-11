@@ -27,6 +27,7 @@ export const resourceSchemas = {
     goal: optionalText,
     notes: optionalText,
     assignedTeacherId: z.string().optional().nullable(),
+    groupId: z.string().min(1).optional(),
     status: z.enum(["ACTIVE", "ARCHIVED"]).optional(),
   }),
   groups: z.object({
@@ -36,6 +37,8 @@ export const resourceSchemas = {
     mainTeacherId: z.string().optional().nullable(),
     level: z.string().trim().max(80).nullish(),
     description: optionalText,
+    startDate: z.union([z.iso.datetime(), z.string().regex(/^\d{4}-\d{2}-\d{2}$/)]).or(z.literal("")).optional().nullable(),
+    endDate: z.union([z.iso.datetime(), z.string().regex(/^\d{4}-\d{2}-\d{2}$/)]).or(z.literal("")).optional().nullable(),
     status: z.enum(["ACTIVE", "ARCHIVED"]).optional(),
   }),
   sessions: z.object({
@@ -52,6 +55,8 @@ export const resourceSchemas = {
   }),
   lessons: z.object({
     title: z.string().trim().min(2).max(160),
+    gradeId: z.string().optional().nullable(),
+    groupId: z.string().optional().nullable(),
     subject: z.string().trim().max(100).nullish(),
     level: z.string().trim().max(80).nullish(),
     content: optionalText,
@@ -89,12 +94,26 @@ export const resourceSchemas = {
 
 export type ResourceName = keyof typeof resourceSchemas;
 
+const timezoneSchema = z.string().trim().min(1).max(80).refine((timezone) => {
+  try {
+    new Intl.DateTimeFormat("en", { timeZone: timezone });
+    return true;
+  } catch {
+    return false;
+  }
+}, "Use a valid IANA timezone name.");
+
 export const centerSchema = z.object({
   name: z.string().trim().min(2).max(120),
   mode: z.enum(["SOLO", "TEAM", "MANAGED"]).optional(),
-  timezone: z.string().trim().max(80).optional(),
-  currency: z.string().trim().length(3).optional(),
+  timezone: timezoneSchema.optional(),
+  currency: z.string().trim().regex(/^[A-Za-z]{3}$/, "Enter a 3-letter currency code.").optional(),
   locale: z.enum(["en", "vi"]).optional(),
+  passwordMinLength: z.number().int().min(6).max(128).optional(),
+  passwordRequireUppercase: z.boolean().optional(),
+  passwordRequireLowercase: z.boolean().optional(),
+  passwordRequireNumber: z.boolean().optional(),
+  passwordRequireSpecial: z.boolean().optional(),
 });
 
 export const invitationSchema = z.object({

@@ -4,7 +4,9 @@ import Link from "next/link";
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { Check, Copy, MessageSquare, Search, Send, Trash2, X } from "lucide-react";
 import { useLanguage } from "@/components/LanguageProvider";
+import { useWorkspaceFormat } from "@/components/WorkspaceFormatProvider";
 import { useConfirmDialog } from "@/components/ui/confirm-provider";
+import { formatDateTime } from "@/lib/format";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
@@ -22,11 +24,11 @@ type Message = {
 };
 
 const messageTypes = ["LEARNING", "ATTENDANCE", "HOMEWORK", "PROGRESS", "FEE", "ANNOUNCEMENT"] as const;
-const dateTime = (value: string) => new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Ho_Chi_Minh" }).format(new Date(value));
 const typeLabel = (value: string) => value.replaceAll("_", " ").toLowerCase().replace(/\b\w/g, (letter) => letter.toUpperCase());
 
 export function MessagesPage({ initialLearner, sessionId, initialType }: { initialLearner?: string; sessionId?: string; initialType?: string }) {
-  const { t } = useLanguage();
+  const { t, language } = useLanguage();
+  const { timezone } = useWorkspaceFormat();
   const { confirm } = useConfirmDialog();
   const [messages, setMessages] = useState<Message[]>([]);
   const [learners, setLearners] = useState<Learner[]>([]);
@@ -155,8 +157,8 @@ export function MessagesPage({ initialLearner, sessionId, initialType }: { initi
 
   return <main className="page-content">
     <div className="page-heading">
-      <div><div className="eyebrow">{t("Parent updates")}</div><h1>{t("Messages")}</h1><p>{t("Write learning updates and fee notices, send by email, or copy for chat. No parent portal required.")}</p></div>
-      {initialLearner && <Button asChild variant="secondary" className="button-secondary"><Link href={`/learners/${initialLearner}`}>{t("Back to student")}</Link></Button>}
+      <div><h1>{t("Messages")}</h1></div>
+      {initialLearner && <Button asChild variant="secondary" className="button-secondary"><Link href={`/students/${initialLearner}`}>{t("Back to student")}</Link></Button>}
     </div>
     {error && <div className="auth-error" role="alert">{t(error)}<Button variant="ghost" size="sm" onClick={() => setError("")}><X size={13} /></Button></div>}
     {notice && <div className="transfer-notice" role="status"><Check size={14} />{t(notice)}</div>}
@@ -164,7 +166,7 @@ export function MessagesPage({ initialLearner, sessionId, initialType }: { initi
 
     <div className="messages-layout">
       <section className="panel">
-        <div className="panel-header"><div><div className="panel-title">{t("Write an update")}</div><p className="panel-subtitle">{t("Only current teachers and managers can send updates for a student.")}</p></div><MessageSquare size={17} color="var(--green)" /></div>
+        <div className="panel-header"><div><div className="panel-title">{t("New message")}</div></div><MessageSquare size={17} color="var(--green)" /></div>
         <form className="message-form" onSubmit={(event) => void submit(event, true)}>
           <div className="form-grid">
             <div className="field"><Label htmlFor="message-type">{t("Update type")}</Label><Select id="message-type" value={type} onChange={(event) => setType(event.target.value)}>{messageTypes.map((value) => <option key={value} value={value}>{t(typeLabel(value))}</option>)}</Select></div>
@@ -175,11 +177,13 @@ export function MessagesPage({ initialLearner, sessionId, initialType }: { initi
 
           <div className="picker-head"><div><strong>{t("Students")}</strong><span className="field-hint">{t("{count} selected", { count: selectedLearners.length })}</span></div><label className="search-field"><Search size={14} /><Input aria-label={t("Search students")} placeholder={t("Search by name or class…")} value={search} onChange={(event) => setSearch(event.target.value)} /></label></div>
           <div className="student-picker message-picker">
-            {filteredLearners.map((learner) => <label key={learner.id} className={`picker-student ${selectedLearners.includes(learner.id) ? "selected" : ""}`}>
-              <Checkbox checked={selectedLearners.includes(learner.id)} onCheckedChange={() => toggleLearner(learner.id)} />
-              <span><strong>{learner.name}</strong><small>{learner.classes.join(" · ") || t("No active class")}</small></span>
-            </label>)}
-            {!filteredLearners.length && <p className="empty-copy">{t("No students match this search.")}</p>}
+            {loading ? <p className="empty-copy">{t("Loading students…")}</p> : <>
+              {filteredLearners.map((learner) => <label key={learner.id} className={`picker-student ${selectedLearners.includes(learner.id) ? "selected" : ""}`}>
+                <Checkbox checked={selectedLearners.includes(learner.id)} onCheckedChange={() => toggleLearner(learner.id)} />
+                <span><strong>{learner.name}</strong><small>{learner.classes.join(" · ") || t("No active class")}</small></span>
+              </label>)}
+              {!filteredLearners.length && <p className="empty-copy">{t("No students match this search.")}</p>}
+            </>}
           </div>
 
           {contactsForSelection.length > 0 && <>
@@ -190,17 +194,16 @@ export function MessagesPage({ initialLearner, sessionId, initialType }: { initi
             </label>)}</div>
           </>}
           {selectedLearners.length > 0 && contactsForSelection.length === 0 && <p className="field-hint">{t("These students have no parent contacts yet. Add a contact on the student page first.")}</p>}
-          {sessionId && <p className="field-hint">{t("Tip: mention what was covered, what improved, and what comes next.")}</p>}
-          <div className="form-actions">
-            <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={(event) => void submit(event as unknown as FormEvent<HTMLFormElement>, false)}>{t("Save draft")}</Button>
-            <Button disabled={busy || !selectedLearners.length || !effectiveRecipients.length}>{busy ? t("Sending…") : channel === "COPY" ? <><Copy size={14} />{t("Prepare to copy")}</> : <><Send size={14} />{t("Send email")}</>}</Button>
+                    <div className="form-actions">
+            <Button type="button" variant="outline" disabled={busy} onClick={(event) => void submit(event as unknown as FormEvent<HTMLFormElement>, false)}>{t("Save draft")}</Button>
+            <Button disabled={busy || !selectedLearners.length || !effectiveRecipients.length}>{busy ? t("Sending…") : channel === "COPY" ? <><Copy size={14} />{t("Copy")}</> : <><Send size={14} />{t("Send")}</>}</Button>
           </div>
         </form>
       </section>
 
       <section className="panel">
-        <div className="panel-header"><div><div className="panel-title">{t("Message history")}</div><p className="panel-subtitle">{t("Drafts, sent updates, and delivery status.")}</p></div><Badge>{messages.length}</Badge></div>
-        {loading ? <div className="empty-state"><div className="empty-title">{t("Loading messages…")}</div></div> : messages.length === 0 ? <div className="empty-state"><div className="empty-icon"><MessageSquare size={19} /></div><div className="empty-title">{t("No messages yet")}</div><div className="empty-copy">{t("Write the first update for a parent.")}</div></div> : <div className="record-panel message-history">
+        <div className="panel-header"><div><h2 className="panel-title">{t("History")}</h2></div><Badge>{messages.length}</Badge></div>
+        {loading ? <div className="empty-state"><div className="empty-title">{t("Loading messages…")}</div></div> : error && messages.length === 0 ? <div className="empty-state"><div className="empty-title">{t("Could not load messages")}</div><div className="empty-copy">{t(error)}</div><Button type="button" variant="outline" size="sm" onClick={() => void load()}>{t("Try again")}</Button></div> : messages.length === 0 ? <div className="empty-state"><div className="empty-icon"><MessageSquare size={19} /></div><div className="empty-title">{t("No messages yet")}</div><Button type="button" variant="outline" size="sm" onClick={() => document.getElementById("message-subject")?.focus()}>{t("+ Message")}</Button></div> : <div className="record-panel message-history">
           {messages.map((message) => <article className={`message-card ${message.status.toLowerCase()}`} key={message.id}>
             <div className="message-card-head">
               <div><strong>{message.subject}</strong><span>{t(typeLabel(message.type))} · {t(message.channel.toLowerCase())} · {message.author.name}</span></div>
@@ -209,7 +212,7 @@ export function MessagesPage({ initialLearner, sessionId, initialType }: { initi
             <p>{message.body}</p>
             <div className="message-recipients">{message.recipients.map((recipient) => <Badge variant="secondary" key={recipient.id}>{recipient.parentContact?.name ?? t("Parent")}{recipient.parentContact?.email ? ` · ${recipient.parentContact.email}` : ""} · {t(recipient.deliveryStatus.toLowerCase())}</Badge>)}</div>
             <div className="message-foot">
-              <small>{dateTime(message.sentAt ?? message.createdAt)}</small>
+              <small>{formatDateTime(message.sentAt ?? message.createdAt, language, timezone)}</small>
               <div className="lesson-actions">
                 {message.channel === "COPY" && <Button variant="ghost" size="sm" onClick={() => void copy(message)}><Copy size={13} />{copiedId === message.id ? t("Copied") : t("Copy")}</Button>}
                 {message.status === "DRAFT" && <Button variant="ghost" size="sm" disabled={busy} onClick={() => void sendDraft(message.id)}><Send size={13} />{t("Send")}</Button>}

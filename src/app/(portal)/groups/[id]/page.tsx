@@ -1,8 +1,6 @@
-import { ClassPage } from "@/components/ClassPage";
-import { requireWorkspace } from "@/lib/workspace";
+import { redirect } from "next/navigation";
 
-export default async function Page({ params }: { params: Promise<{ id: string }> }) {
-  await requireWorkspace();
+export default async function LegacyGroupRedirect({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  return <ClassPage groupId={id} />;
+  redirect(`/classes/${id}`);
 }

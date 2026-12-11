@@ -225,9 +225,45 @@ export async function getClassDetail(ctx: WorkspaceContext, groupId: string) {
   if (!group) throw new WorkspaceError("Class not found.", 404);
   const manager = isManager(ctx.membership.role);
   if (!manager && group.mainTeacherId !== ctx.user.id) throw new WorkspaceError("Only the class main teacher or a manager can open this class.", 403);
-  return { ...group, canManage: true, isManager: manager };
+  const gradeDocuments = group.gradeId
+    ? await db.libraryDocument.findMany({
+        where: { centerId: ctx.center.id, scope: "GRADE", gradeId: group.gradeId },
+        orderBy: { createdAt: "desc" },
+        select: { id: true, title: true, fileName: true, contentType: true, size: true, createdAt: true },
+      })
+    : [];
+  return { ...group, gradeDocuments, canManage: true, isManager: manager };
 }
 
 export async function accessibleGroupWhere(ctx: WorkspaceContext) {
   return isManager(ctx.membership.role) ? { centerId: ctx.center.id } : { centerId: ctx.center.id, ...groupAccessWhere(ctx.user.id) };
+}
+
+export async function getGradeDetail(ctx: WorkspaceContext, gradeId: string) {
+  const manager = isManager(ctx.membership.role);
+  const grade = await db.grade.findFirst({
+    where: {
+      id: gradeId,
+      centerId: ctx.center.id,
+      ...(manager ? {} : { classes: { some: groupAccessWhere(ctx.user.id) } }),
+    },
+    include: {
+      classes: {
+        where: manager ? undefined : groupAccessWhere(ctx.user.id),
+        orderBy: [{ status: "asc" }, { name: "asc" }],
+        include: {
+          mainTeacher: { select: { id: true, name: true, email: true } },
+          enrolments: { where: { status: "ACTIVE" }, select: { id: true } },
+          schedulePatterns: { where: { active: true }, select: { id: true, weekdays: true, startTime: true, endTime: true } },
+        },
+      },
+      documents: {
+        where: { scope: "GRADE" },
+        orderBy: { createdAt: "desc" },
+        select: { id: true, title: true, description: true, fileName: true, contentType: true, size: true, createdAt: true },
+      },
+    },
+  });
+  if (!grade) throw new WorkspaceError("Grade not found.", 404);
+  return { ...grade, isManager: manager };
 }

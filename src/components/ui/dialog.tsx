@@ -31,7 +31,7 @@ const DialogContent = React.forwardRef<
     <DialogPrimitive.Content
       ref={ref}
       className={cn(
-        "fixed left-1/2 top-1/2 z-50 grid max-h-[calc(100dvh-2rem)] w-[min(620px,calc(100%-2rem))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-xl border border-border bg-card text-card-foreground shadow-xl outline-none duration-200",
+        "fixed left-1/2 top-1/2 z-50 grid max-h-[85dvh] w-[min(620px,calc(100%-2rem))] -translate-x-1/2 -translate-y-1/2 overflow-x-hidden overflow-y-auto rounded-xl border border-border bg-card text-card-foreground shadow-xl outline-none duration-200",
         className,
       )}
       {...props}
@@ -82,15 +82,18 @@ DialogFooter.displayName = "DialogFooter";
 function DialogShell({
   children,
   labelledBy,
+  description,
   onClose,
 }: {
   children: React.ReactNode;
   labelledBy: string;
+  description: string;
   onClose: () => void;
 }) {
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
-      <DialogContent aria-labelledby={labelledBy} className="modal accessible-modal p-0">
+      <DialogContent aria-labelledby={labelledBy} className="modal accessible-modal p-0 max-sm:left-0 max-sm:top-0 max-sm:h-dvh max-sm:max-h-dvh max-sm:w-full max-sm:translate-x-0 max-sm:translate-y-0 max-sm:rounded-none">
+        <DialogDescription className="sr-only">{description}</DialogDescription>
         {children}
       </DialogContent>
     </Dialog>

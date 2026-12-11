@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { Slot } from "@radix-ui/react-slot";
+import { LoaderCircle } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { cva } from "class-variance-authority";
 
@@ -36,20 +37,29 @@ const buttonVariants = cva(
 
 interface ButtonProps extends React.ComponentPropsWithoutRef<"button"> {
   asChild?: boolean;
+  loading?: boolean;
   variant?: "default" | "destructive" | "outline" | "secondary" | "ghost" | "link";
   size?: "default" | "sm" | "lg" | "icon";
 }
 
 const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
-  ({ asChild = false, className, variant, size, ...props }, ref) => {
-    const Component = asChild ? Slot : "button";
+  ({ asChild = false, loading = false, className, variant, size, children, disabled, ...props }, ref) => {
+    const classNames = cn(buttonVariants({ variant, size, className }));
+    if (asChild) {
+      return <Slot data-variant={variant ?? "default"} className={classNames} ref={ref} aria-busy={loading || undefined} {...props} {...(disabled || loading ? { disabled: true } : {})}>{children}</Slot>;
+    }
     return (
-      <Component
+      <button
         data-variant={variant ?? "default"}
-        className={cn(buttonVariants({ variant, size, className }))}
+        className={classNames}
         ref={ref}
+        disabled={disabled || loading}
+        aria-busy={loading || undefined}
         {...props}
-      />
+      >
+        {loading && <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />}
+        {children}
+      </button>
     );
   },
 );

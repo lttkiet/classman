@@ -7,6 +7,8 @@ export function recordPayload(resource: string, form: Record<string, unknown>, f
     if (value === undefined) continue;
     if (field.kind === "datetime-local") {
       payload[field.name] = value ? new Date(`${value}:00+07:00`).toISOString() : null;
+    } else if (field.kind === "date") {
+      payload[field.name] = value ? new Date(`${String(value).slice(0, 10)}T00:00:00.000Z`).toISOString() : null;
     } else if (field.kind === "number") {
       payload[field.name] = value === "" || value === null ? null : Number(value);
     } else if (field.kind === "select" && value === "" && ["status", "attendance"].includes(field.name)) {
@@ -24,5 +26,10 @@ export function recordPayload(resource: string, form: Record<string, unknown>, f
     }
   }
   if (resource === "learners" && payload.assignedTeacherId === "") payload.assignedTeacherId = null;
+  if (resource === "notes" && payload.sessionId === "") payload.sessionId = null;
+  if (resource === "lessons") {
+    if (payload.gradeId === "") payload.gradeId = null;
+    if (payload.groupId === "") payload.groupId = null;
+  }
   return payload;
 }

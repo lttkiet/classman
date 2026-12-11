@@ -4,6 +4,7 @@ import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { jsonError } from "@/lib/http";
+import { normalizePasswordPolicy } from "@/lib/password-policy";
 import { WorkspaceError } from "@/lib/workspace";
 
 type RouteContext = { params: Promise<{ token: string }> };
@@ -12,9 +13,30 @@ const hashToken = (token: string) => createHash("sha256").update(token).digest("
 export async function GET(_request: Request, { params }: RouteContext) {
   try {
     const { token } = await params;
-    const invitation = await db.invitation.findFirst({ where: { tokenHash: hashToken(token), acceptedAt: null, expiresAt: { gt: new Date() } }, include: { center: { select: { name: true } } } });
+    const invitation = await db.invitation.findFirst({
+      where: { tokenHash: hashToken(token), acceptedAt: null, expiresAt: { gt: new Date() } },
+      include: {
+        center: {
+          select: {
+            name: true,
+            passwordMinLength: true,
+            passwordRequireUppercase: true,
+            passwordRequireLowercase: true,
+            passwordRequireNumber: true,
+            passwordRequireSpecial: true,
+          },
+        },
+      },
+    });
     if (!invitation) throw new WorkspaceError("This invitation is invalid or has expired.", 404);
-    return NextResponse.json({ data: { email: invitation.email, role: invitation.role, centerName: invitation.center.name } });
+    return NextResponse.json({
+      data: {
+        email: invitation.email,
+        role: invitation.role,
+        centerName: invitation.center.name,
+        passwordPolicy: normalizePasswordPolicy(invitation.center),
+      },
+    });
   } catch (error) {
     return jsonError(error);
   }

@@ -57,13 +57,13 @@ const Select = React.forwardRef<HTMLButtonElement, SelectProps>(
     };
 
     return (
-      <SelectPrimitive.Root value={rootValue} onValueChange={handleValueChange} disabled={disabled}>
+      <SelectPrimitive.Root value={rootValue} onValueChange={handleValueChange} disabled={disabled} name={name} required={required}>
         <SelectPrimitive.Trigger
           id={id}
           ref={ref}
           disabled={disabled}
           className={cn(
-            "flex h-10 w-full items-center justify-between gap-2 rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground shadow-sm ring-offset-background placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50",
+            "flex h-10 w-full items-center justify-between gap-2 rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground shadow-sm ring-offset-background placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 [&>span]:truncate",
             className,
           )}
           {...triggerProps}
@@ -99,24 +99,6 @@ const Select = React.forwardRef<HTMLButtonElement, SelectProps>(
             </SelectPrimitive.Viewport>
           </SelectPrimitive.Content>
         </SelectPrimitive.Portal>
-        {name && (
-          <select
-            name={name}
-            value={selectedValue}
-            required={required}
-            disabled={disabled}
-            aria-hidden="true"
-            tabIndex={-1}
-            className="sr-only"
-            onChange={() => undefined}
-          >
-            {options.map((option, index) => (
-              <option key={`${String(option.props.value ?? index)}-${index}`} value={option.props.value ?? ""} disabled={option.props.disabled}>
-                {option.props.children}
-              </option>
-            ))}
-          </select>
-        )}
       </SelectPrimitive.Root>
     );
   },

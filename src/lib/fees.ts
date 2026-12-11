@@ -74,7 +74,22 @@ export async function getLearnerFees(ctx: WorkspaceContext, learnerId: string) {
         orderBy: { createdAt: "desc" },
         include: { allocations: { include: { payment: { select: { id: true, reversedAt: true, recordedAt: true } } } } },
       },
-      payments: { orderBy: { recordedAt: "desc" }, include: { allocations: { include: { charge: { select: { description: true } } } }, recordedBy: { select: { name: true } } } },
+      payments: {
+        orderBy: { recordedAt: "desc" },
+        select: {
+          id: true,
+          amount: true,
+          method: true,
+          reference: true,
+          note: true,
+          recordedAt: true,
+          reversedAt: true,
+          reversalReason: true,
+          proofFileName: true,
+          recordedBy: { select: { name: true } },
+          allocations: { include: { charge: { select: { description: true } } } },
+        },
+      },
       creditEntries: { orderBy: { createdAt: "desc" } },
     },
   });
@@ -98,7 +113,11 @@ async function refreshChargeStatuses(tx: Tx, chargeIds: string[]) {
   }
 }
 
-export async function recordPayment(ctx: WorkspaceContext, input: unknown) {
+export async function recordPayment(
+  ctx: WorkspaceContext,
+  input: unknown,
+  proof?: { fileName: string; contentType: string; data: Uint8Array },
+) {
   const parsed = paymentSchema.safeParse(input);
   if (!parsed.success) throw new WorkspaceError(parsed.error.issues[0]?.message ?? "Invalid payment.", 422);
   const data = parsed.data;
@@ -131,9 +150,21 @@ export async function recordPayment(ctx: WorkspaceContext, input: unknown) {
         reference: data.reference || null,
         note: data.note || null,
         recordedById: ctx.user.id,
+        proofFileName: proof?.fileName ?? null,
+        proofContentType: proof?.contentType ?? null,
+        proofData: proof ? Buffer.from(proof.data) : null,
         allocations: { create: (data.allocations ?? []).map((allocation) => ({ chargeId: allocation.chargeId, amount: allocation.amount })) },
       },
-      include: { allocations: true },
+      select: {
+        id: true,
+        amount: true,
+        method: true,
+        reference: true,
+        note: true,
+        recordedAt: true,
+        proofFileName: true,
+        allocations: true,
+      },
     });
     if (remainder > 0) {
       await tx.creditEntry.create({

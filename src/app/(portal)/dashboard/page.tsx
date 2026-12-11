@@ -1,5 +1,6 @@
 import Link from "next/link";
 import {
+  Activity,
   ArrowUpRight,
   BookOpenCheck,
   CalendarCheck2,
@@ -14,45 +15,49 @@ import { db } from "@/lib/db";
 import { isManager } from "@/lib/access";
 import { groupAccessWhere, learnerAccessWhere } from "@/lib/access-scope";
 import { requireWorkspace } from "@/lib/workspace";
+import { formatDateTime, formatDayKey, formatMoney, formatShortDate, formatTime } from "@/lib/format";
 import { translate } from "@/lib/i18n";
 import type { Language } from "@/lib/i18n";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 
-const time = (date: Date, language: Language) =>
-  new Intl.DateTimeFormat(language === "vi" ? "vi-VN" : "en", {
-    hour: "numeric",
-    minute: "2-digit",
-    timeZone: "Asia/Ho_Chi_Minh",
-  }).format(date);
-
-const shortDate = (date: Date, language: Language) =>
-  new Intl.DateTimeFormat(language === "vi" ? "vi-VN" : "en", {
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-    timeZone: "Asia/Ho_Chi_Minh",
-  }).format(date);
-
-const dayKey = (date: Date) =>
-  new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Ho_Chi_Minh",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(date);
-
-const money = (value: number) =>
-  new Intl.NumberFormat("vi-VN", { style: "currency", currency: "VND", maximumFractionDigits: 0 }).format(value);
+const activityLabels: Record<string, string> = {
+  "attendance.saved": "Attendance updated",
+  "homework.updated": "Homework updated",
+  "enrolment.updated": "Enrollment updated",
+  "enrolment.ended": "Enrollment ended",
+  "material.added": "Material added",
+  "material.deleted": "Material removed",
+  "parent_contact.created": "Parent contact added",
+  "parent_contact.updated": "Parent contact updated",
+  "parent_contact.deleted": "Parent contact removed",
+  "schedule.ended": "Schedule ended",
+  "schedule.generated": "Lessons generated",
+  "staff.role_changed": "Staff role changed",
+  "staff.deactivated": "Staff access removed",
+  "payment.recorded": "Payment recorded",
+  "payment.reversed": "Payment reversed",
+  "charge.created": "Charge added",
+  "charge.cancelled": "Charge cancelled",
+  "tuition.created": "Tuition set up",
+  "message.sent": "Message sent",
+  "session.deleted": "Session removed",
+  "cover.granted": "Cover teacher assigned",
+  "cover.removed": "Cover teacher removed",
+  "session.completed": "Session completed",
+  "transfer.accepted": "Transfer accepted",
+};
 
 export default async function DashboardPage() {
   const ctx = await requireWorkspace();
+  const timezone = ctx.center.timezone;
+  const currency = ctx.center.currency;
   const languageCookie = (await cookies()).get("teach-language")?.value;
   const language: Language = languageCookie === "vi" ? "vi" : "en";
   const t = (text: string, values?: Record<string, string | number>) =>
     translate(language, text, values);
   const now = new Date();
-  const today = dayKey(now);
+  const today = formatDayKey(now, timezone);
   const manager = isManager(ctx.membership.role);
   const learnerScope = manager ? {} : learnerAccessWhere(ctx.user.id);
   const groupScope = manager ? {} : groupAccessWhere(ctx.user.id);
@@ -60,7 +65,7 @@ export default async function DashboardPage() {
     ? {}
     : { OR: [{ teacherId: ctx.user.id }, { covers: { some: { teacherId: ctx.user.id } } }] };
 
-  const [learnerCount, groupCount, sessions, openHomework, feeRows] = await Promise.all([
+  const [learnerCount, groupCount, sessions, openHomework, feeRows, recentActivity] = await Promise.all([
     db.learner.count({ where: { centerId: ctx.center.id, status: "ACTIVE", ...learnerScope } }),
     db.teachingGroup.count({ where: { centerId: ctx.center.id, status: "ACTIVE", ...groupScope } }),
     db.teachingSession.findMany({
@@ -101,9 +106,25 @@ export default async function DashboardPage() {
           where: { centerId: ctx.center.id, status: { not: "CANCELLED" }, learner: learnerAccessWhere(ctx.user.id) },
           include: { allocations: { include: { payment: { select: { reversedAt: true } } } } },
         }),
+    db.auditEvent.findMany({
+      where: {
+        centerId: ctx.center.id,
+        action: { in: Object.keys(activityLabels) },
+        ...(manager ? {} : { actorId: ctx.user.id }),
+      },
+      select: {
+        id: true,
+        actorId: true,
+        action: true,
+        createdAt: true,
+        actor: { select: { name: true } },
+      },
+      orderBy: { createdAt: "desc" },
+      take: 8,
+    }),
   ]);
 
-  const todaySessions = sessions.filter((session) => dayKey(session.startsAt) === today);
+  const todaySessions = sessions.filter((session) => formatDayKey(session.startsAt, timezone) === today);
   const upcoming = sessions.filter((session) => session.startsAt >= now).slice(0, 5);
   const outstanding = feeRows.reduce((total, charge) => {
     const paid = charge.allocations
@@ -133,16 +154,11 @@ export default async function DashboardPage() {
   }).length;
   const needsAttentionCount = unmarkedSessions.length + overdueHomework.length + overdueFeeCount;
 
-  const greeting = new Intl.DateTimeFormat(language === "vi" ? "vi-VN" : "en", {
-    weekday: "long",
-    timeZone: "Asia/Ho_Chi_Minh",
-  }).format(now);
-  const firstName = ctx.user.name.split(" ")[0];
   const quickActions = [
-    { label: t("Open timetable"), href: "/timetable", icon: CalendarCheck2 },
-    { label: t("Browse students"), href: "/learners", icon: GraduationCap },
-    { label: t("Review homework"), href: "/assignments", icon: ClipboardList },
-    { label: t("Open messages"), href: "/messages", icon: MessageSquareText },
+    { label: t("Timetable"), href: "/timetable", icon: CalendarCheck2 },
+    { label: t("Students"), href: "/students", icon: GraduationCap },
+    { label: t("Homework"), href: "/homework", icon: ClipboardList },
+    { label: t("Messages"), href: "/messages", icon: MessageSquareText },
   ];
   const stats = [
     {
@@ -150,62 +166,51 @@ export default async function DashboardPage() {
       value: learnerCount,
       hint: t("Students you can teach"),
       icon: GraduationCap,
-      tone: "#eaf4ee",
-      color: "#4d8967",
-      href: "/learners",
+      tone: "var(--green-soft)",
+      color: "var(--green)",
+      href: "/students",
     },
     {
       label: t("Classes"),
       value: groupCount,
       hint: t("Your current classes"),
       icon: UsersRound,
-      tone: "#fff5e2",
+      tone: "var(--yellow-soft)",
       color: "#bd8642",
-      href: "/groups",
+      href: "/classes",
     },
     {
       label: t("Sessions today"),
       value: todaySessions.length,
       hint: t("Lessons on your calendar"),
       icon: CalendarCheck2,
-      tone: "#eef4f8",
+      tone: "var(--blue-soft)",
       color: "#5d8198",
       href: "/timetable",
     },
     {
-      label: t("Outstanding fees"),
+      label: t("Outstanding balance"),
       value: outstanding,
       money: true,
-      hint: overdue ? t("Some charges are overdue") : t("Across your students"),
+      hint: overdue ? t("Includes overdue charges") : t("Across your students"),
       icon: ReceiptText,
-      tone: "#fff0eb",
-      color: "#d4775f",
+      tone: "var(--coral-soft)",
+      color: "var(--coral)",
       href: "/fees",
     },
   ];
 
   return (
     <main className="page-content">
-      <section className="dashboard-hero">
-        <div className="hero-copy">
-          <div className="hero-kicker">
-            {greeting} · {ctx.center.name}
-          </div>
-          <h1 className="hero-title">
-            {t("A good day to make progress, {name}.", { name: firstName })}
-          </h1>
-          <p className="hero-text">
-            {t("Today at a glance: {sessions} scheduled · {attention} need attention.", {
-              sessions: todaySessions.length,
-              attention: needsAttentionCount,
-            })}
-          </p>
+      <div className="page-heading">
+        <div>
+          <div className="eyebrow">{ctx.center.name}</div>
+          <h1>{t("Today")}</h1>
         </div>
-        <div className="hero-date">{shortDate(now, language)}</div>
-      </section>
+        <div className="text-sm font-medium text-muted-foreground">{formatShortDate(now, language, timezone)}</div>
+      </div>
 
-      <section className="quick-actions" aria-labelledby="quick-actions-title">
-        <h2 id="quick-actions-title" className="quick-actions-title">{t("Quick actions")}</h2>
+      <section className="quick-actions" aria-label={t("Quick actions")}>
         <div className="quick-action-grid">
           {quickActions.map(({ label, href, icon: Icon }) => (
             <Link className="quick-action" key={href} href={href}>
@@ -226,7 +231,7 @@ export default async function DashboardPage() {
                 <Icon size={16} />
               </div>
             </div>
-            <div className="stat-value">{isMoney ? money(Number(value)) : value}</div>
+            <div className="stat-value">{isMoney ? formatMoney(Number(value), currency, language) : value}</div>
             <div className="stat-foot">
               {hint}
               <ArrowUpRight size={12} aria-hidden="true" />
@@ -240,7 +245,6 @@ export default async function DashboardPage() {
           <div className="panel-header">
             <div>
               <div className="panel-title">{t("Needs your attention")}</div>
-              <p className="panel-subtitle">{t("Time-sensitive items that need a decision from you.")}</p>
             </div>
           </div>
           <div className="attention-list">
@@ -267,7 +271,7 @@ export default async function DashboardPage() {
                     {t("{count} assignment{s} past due", { count: overdueHomework.length, s: overdueHomework.length === 1 ? "" : "s" })}
                   </div>
                 </div>
-                <Link href="/assignments" className="attention-link">{t("Review →")}</Link>
+                <Link href="/homework" className="attention-link">{t("Review →")}</Link>
               </div>
             )}
             {overdueFeeCount > 0 && (
@@ -290,22 +294,21 @@ export default async function DashboardPage() {
         <section className="panel">
           <div className="panel-header">
             <div>
-              <div className="panel-title">{t("Today at the centre")}</div>
-              <p className="panel-subtitle">{t("Every lesson and study session, with its real date and time.")}</p>
+              <div className="panel-title">{t("Today at the center")}</div>
             </div>
-            <Link className="text-link" href="/timetable">
-              {t("Open timetable")} <ArrowUpRight size={12} style={{ verticalAlign: "middle" }} />
+            <Link className="text-link inline-flex shrink-0 items-center gap-1 whitespace-nowrap" href="/timetable">
+              {t("Timetable")} <ArrowUpRight size={12} aria-hidden="true" />
             </Link>
           </div>
           <div className="session-list">
             {todaySessions.length > 0 ? todaySessions.map((session) => (
               <Link className="session-row" href={`/sessions/${session.id}`} key={session.id}>
-                <div className="session-time">{time(session.startsAt, language)}</div>
+                <div className="session-time">{formatTime(session.startsAt, language, timezone)}</div>
                 <div className="session-divider" style={{ background: session.groupId ? "#e9bd6a" : "#82b393" }} />
                 <div className="session-details">
                   <div className="session-title">{session.title}</div>
                   <div className="session-meta">
-                    {session.group?.name ?? t("Study session")} · {time(session.startsAt, language)}–{time(session.endsAt, language)}
+                    {session.group?.name ?? t("Study session")} · {formatTime(session.startsAt, language, timezone)}–{formatTime(session.endsAt, language, timezone)}
                     {session.covers.length ? ` · ${t("Cover: {name}", { name: session.covers[0].teacher.name })}` : ""}
                   </div>
                   <div className="agenda-students">
@@ -317,8 +320,7 @@ export default async function DashboardPage() {
             )) : (
               <div className="empty-state" style={{ minHeight: 150 }}>
                 <div className="empty-title">{t("Nothing scheduled today")}</div>
-                <div className="empty-copy">{t("Create a one-off study session or add a weekly class pattern.")}</div>
-                <Link href="/timetable" className="text-link">{t("Open timetable →")}</Link>
+                <Link href="/timetable" className="text-link">{t("+ Session")}</Link>
               </div>
             )}
           </div>
@@ -328,13 +330,12 @@ export default async function DashboardPage() {
           <div className="panel-header">
             <div>
               <div className="panel-title">{t("Homework to follow up")}</div>
-              <p className="panel-subtitle">{t("Completion is tracked per student.")}</p>
             </div>
-            <Link className="text-link" href="/assignments">{t("See all")}</Link>
+            <Link className="text-link" href="/homework">{t("See all")}</Link>
           </div>
           <div className="task-list">
             {openHomework.length > 0 ? openHomework.map((target) => (
-              <Link className="task-row" href={`/learners/${target.learner.id}`} key={target.id}>
+              <Link className="task-row" href={`/students/${target.learner.id}`} key={target.id}>
                 <div
                   className="task-dot"
                   style={{
@@ -347,7 +348,7 @@ export default async function DashboardPage() {
                   <div className="task-meta">
                     {target.learner.name}
                     {target.assignment.dueAt
-                      ? ` · ${t("Due {date}", { date: shortDate(target.assignment.dueAt, language) })}`
+                      ? ` · ${t("Due {date}", { date: formatShortDate(target.assignment.dueAt, language, timezone) })}`
                       : ` · ${t("No due date")}`}
                   </div>
                 </div>
@@ -355,49 +356,77 @@ export default async function DashboardPage() {
             )) : (
               <div className="empty-state" style={{ minHeight: 150 }}>
                 <div className="empty-title">{t("All caught up")}</div>
-                <div className="empty-copy">{t("There is no open homework to follow up on.")}</div>
               </div>
             )}
           </div>
         </section>
       </div>
 
-      <section className="panel">
-        <div className="panel-header">
-          <div>
-            <div className="panel-title">{t("Coming up next")}</div>
-            <p className="panel-subtitle">{t("The next lessons in your workspace.")}</p>
-          </div>
-          <Link className="text-link" href="/timetable">{t("Full timetable →")}</Link>
-        </div>
-        <div className="agenda-list">
-          {upcoming.length > 0 ? upcoming.map((session) => (
-            <Link className="agenda-row" href={`/sessions/${session.id}`} key={session.id}>
-              <div className="agenda-time">
-                <strong>{time(session.startsAt, language)}</strong>
-                <span>{shortDate(session.startsAt, language)}</span>
-              </div>
-              <div className={`agenda-stripe ${session.groupId ? "class" : "study"}`} />
-              <div className="agenda-copy">
-                <div className="agenda-title">{session.title}</div>
-                <div className="agenda-meta">
-                  {session.group?.name ?? t("Study session")} · {session.teacher.name}
-                </div>
-                <div className="agenda-students">
-                  {session.participants.map((participant) => participant.learner.name).join(", ") || t("No students selected")}
-                </div>
-              </div>
-              <Badge variant="secondary">{t(session.status.toLowerCase())}</Badge>
-            </Link>
-          )) : (
-            <div className="empty-state">
-              <div className="empty-icon"><BookOpenCheck size={19} /></div>
-              <div className="empty-title">{t("A little breathing room")}</div>
-              <div className="empty-copy">{t("No upcoming sessions yet. Add one when your next lesson is ready.")}</div>
+      <div className="dashboard-grid dashboard-bottom-grid">
+        <section className="panel">
+          <div className="panel-header">
+            <div>
+              <div className="panel-title">{t("Coming up next")}</div>
             </div>
+            <Link className="text-link" href="/timetable">{t("Full timetable →")}</Link>
+          </div>
+          <div className="agenda-list">
+            {upcoming.length > 0 ? upcoming.map((session) => (
+              <Link className="agenda-row" href={`/sessions/${session.id}`} key={session.id}>
+                <div className="agenda-time">
+                  <strong>{formatTime(session.startsAt, language, timezone)}</strong>
+                  <span>{formatShortDate(session.startsAt, language, timezone)}</span>
+                </div>
+                <div className={`agenda-stripe ${session.groupId ? "class" : "study"}`} />
+                <div className="agenda-copy">
+                  <div className="agenda-title">{session.title}</div>
+                  <div className="agenda-meta">
+                    {session.group?.name ?? t("Study session")} · {session.teacher.name}
+                  </div>
+                  <div className="agenda-students">
+                    {session.participants.map((participant) => participant.learner.name).join(", ") || t("No students selected")}
+                  </div>
+                </div>
+                <Badge variant="secondary">{t(session.status.toLowerCase())}</Badge>
+              </Link>
+            )) : (
+              <div className="empty-state">
+                <div className="empty-icon"><BookOpenCheck size={19} /></div>
+                <div className="empty-title">{t("No upcoming sessions")}</div>
+                <Link href="/timetable" className="text-link">{t("+ Session")}</Link>
+              </div>
+            )}
+          </div>
+        </section>
+
+        <section className="panel" aria-labelledby="recent-activity-title">
+          <div className="panel-header">
+            <div>
+              <h2 className="panel-title" id="recent-activity-title">{t("Recent activity")}</h2>
+            </div>
+          </div>
+          {recentActivity.length > 0 ? (
+            <ol className="activity-list">
+              {recentActivity.map((event) => (
+                <li className="activity-item" key={event.id}>
+                  <span className="activity-icon" aria-hidden="true"><Activity size={14} /></span>
+                  <div className="activity-copy">
+                    <p>
+                      <strong>{event.actorId === ctx.user.id ? t("You") : event.actor?.name ?? t("System")}</strong>{" "}
+                      {t(activityLabels[event.action])}
+                    </p>
+                    <time dateTime={event.createdAt.toISOString()}>
+                      {formatDateTime(event.createdAt, language, timezone)}
+                    </time>
+                  </div>
+                </li>
+              ))}
+            </ol>
+          ) : (
+            <div className="activity-empty">{t("No activity yet")}</div>
           )}
-        </div>
-      </section>
+        </section>
+      </div>
     </main>
   );
 }

@@ -30,6 +30,7 @@ for (const teacherId of [null, "teacher-1"]) {
         upsert: async ({ create }: { create: object }) => ({ ...create, id: "group" }),
       },
       groupLearner: { upsert: async () => ({}) },
+      enrolment: { findFirst: async () => null, create: async () => ({}) },
       teachingSession: { findFirst: async () => ({ id: "existing" }) },
       lesson: { findFirst: async () => ({ id: "existing" }) },
       assignment: { findFirst: async () => ({ id: "existing" }) },

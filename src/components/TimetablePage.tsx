@@ -11,6 +11,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { useLanguage } from "@/components/LanguageProvider";
+import { useWorkspaceFormat } from "@/components/WorkspaceFormatProvider";
+import { formatDayKey, formatShortDate, formatTime, zonedDateTimeToIso } from "@/lib/format";
 
 type Session = {
   id: string; title: string; startsAt: string; endsAt: string; status: string; location: string | null;
@@ -23,12 +25,66 @@ type Group = { id: string; name: string; subject: string | null; isOwn: boolean;
 type Picker = { groups: Group[]; oneToOne: Student[] };
 type Teacher = { id: string; name: string; role: string };
 
-const dayKey = (date: Date | string) => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Ho_Chi_Minh", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(date));
-const timeLabel = (date: Date | string) => new Intl.DateTimeFormat("en", { hour: "numeric", minute: "2-digit", timeZone: "Asia/Ho_Chi_Minh" }).format(new Date(date));
-const dateLabel = (date: Date | string) => new Intl.DateTimeFormat("en", { weekday: "short", month: "short", day: "numeric", timeZone: "Asia/Ho_Chi_Minh" }).format(new Date(date));
+const SOON_WINDOW_MS = 2 * 3600000;
+
+function sessionAppearance(session: Session, nowMs: number) {
+  const startMs = new Date(session.startsAt).getTime();
+  const endMs = new Date(session.endsAt).getTime();
+
+  if (session.status === "CANCELLED") {
+    return {
+      cardClass: "border-destructive/40 bg-destructive/5 hover:bg-destructive/10",
+      stripeClass: "bg-destructive",
+      badgeVariant: "destructive" as const,
+      label: "Cancelled",
+    };
+  }
+  if (session.status === "COMPLETED") {
+    return {
+      cardClass: "border-border bg-muted/40 opacity-85 hover:bg-muted/70",
+      stripeClass: "bg-muted-foreground/40",
+      badgeVariant: "secondary" as const,
+      label: "Completed",
+    };
+  }
+  if (startMs <= nowMs && endMs >= nowMs) {
+    return {
+      cardClass: "border-emerald-500/60 bg-emerald-500/10 hover:bg-emerald-500/15",
+      stripeClass: "bg-emerald-500",
+      badgeVariant: "default" as const,
+      label: "In progress",
+    };
+  }
+  if (startMs > nowMs && startMs - nowMs <= SOON_WINDOW_MS) {
+    return {
+      cardClass: "border-amber-500/60 bg-amber-500/10 hover:bg-amber-500/15",
+      stripeClass: "bg-amber-500",
+      badgeVariant: "secondary" as const,
+      label: "Starting soon",
+    };
+  }
+  if (endMs < nowMs) {
+    return {
+      cardClass: "border-border bg-muted/40 opacity-85 hover:bg-muted/70",
+      stripeClass: "bg-muted-foreground/40",
+      badgeVariant: "secondary" as const,
+      label: "Ended",
+    };
+  }
+  return {
+    cardClass: "border-sky-500/40 bg-sky-500/5 hover:bg-sky-500/10",
+    stripeClass: "bg-sky-500",
+    badgeVariant: "outline" as const,
+    label: "Scheduled",
+  };
+}
 
 export function TimetablePage({ role, userId }: { role: string; userId: string }) {
-  const { t } = useLanguage();
+  const { t, language } = useLanguage();
+  const { timezone } = useWorkspaceFormat();
+  const dayKey = useCallback((date: Date | string) => formatDayKey(date, timezone), [timezone]);
+  const timeLabel = useCallback((date: Date | string) => formatTime(date, language, timezone), [language, timezone]);
+  const dateLabel = useCallback((date: Date | string) => formatShortDate(date, language, timezone), [language, timezone]);
   const [sessions, setSessions] = useState<Session[]>([]);
   const [picker, setPicker] = useState<Picker>({ groups: [], oneToOne: [] });
   const [teachers, setTeachers] = useState<Teacher[]>([]);
@@ -46,7 +102,7 @@ export function TimetablePage({ role, userId }: { role: string; userId: string }
     try {
       const [sessionResponse, pickerResponse, teamResponse] = await Promise.all([
         fetch("/api/v1/sessions", { cache: "no-store" }),
-        fetch("/api/v1/students", { cache: "no-store" }),
+        fetch("/api/v1/students/picker", { cache: "no-store" }),
         fetch("/api/v1/team", { cache: "no-store" }),
       ]);
       const [sessionResult, pickerResult, teamResult] = await Promise.all([sessionResponse.json(), pickerResponse.json(), teamResponse.json()]);
@@ -68,6 +124,11 @@ export function TimetablePage({ role, userId }: { role: string; userId: string }
     return new Date(now.getTime() + offset * 86400000);
   }, [offset]);
 
+  const weekDays = useMemo(
+    () => Array.from({ length: 7 }, (_, index) => dayKey(new Date(baseDate.getTime() + index * 86400000))),
+    [baseDate, dayKey],
+  );
+
   const filtered = useMemo(() => {
     return sessions.filter((session) => {
       if (session.status === "CANCELLED") return false;
@@ -75,20 +136,21 @@ export function TimetablePage({ role, userId }: { role: string; userId: string }
       if (classFilter !== "all" && session.group?.id !== classFilter) return false;
       const key = dayKey(session.startsAt);
       if (view === "day") return key === dayKey(baseDate);
-      const start = dayKey(baseDate);
-      const end = dayKey(new Date(baseDate.getTime() + 6 * 86400000));
-      return key >= start && key <= end;
+      return weekDays.includes(key);
     }).sort((a, b) => a.startsAt.localeCompare(b.startsAt));
-  }, [sessions, teacherFilter, classFilter, view, baseDate]);
+  }, [sessions, teacherFilter, classFilter, view, baseDate, dayKey, weekDays]);
 
   const grouped = useMemo(() => {
     const map = new Map<string, Session[]>();
+    if (view === "week") {
+      for (const day of weekDays) map.set(day, []);
+    }
     for (const session of filtered) {
       const key = dayKey(session.startsAt);
       map.set(key, [...(map.get(key) ?? []), session]);
     }
     return [...map.entries()];
-  }, [filtered]);
+  }, [filtered, view, weekDays, dayKey]);
 
   return <main className="page-content">
     <div className="page-heading">
@@ -104,41 +166,54 @@ export function TimetablePage({ role, userId }: { role: string; userId: string }
         <strong style={{ marginLeft: 6 }}>{view === "day" ? dateLabel(baseDate) : `${dateLabel(baseDate)} – ${dateLabel(new Date(baseDate.getTime() + 6 * 86400000))}`}</strong>
       </div>
       <div className="segmented-control" role="group" aria-label={t("Timetable view")}>
-        <Button variant={view === "day" ? "default" : "ghost"} size="sm" onClick={() => setView("day")}>{t("Day")}</Button>
-        <Button variant={view === "week" ? "default" : "ghost"} size="sm" onClick={() => setView("week")}>{t("Week")}</Button>
+        <Button type="button" variant={view === "day" ? "default" : "ghost"} size="sm" aria-pressed={view === "day"} onClick={() => setView("day")}>{t("Day")}</Button>
+        <Button type="button" variant={view === "week" ? "default" : "ghost"} size="sm" aria-pressed={view === "week"} onClick={() => setView("week")}>{t("Week")}</Button>
       </div>
     </div>
     <div className="workflow-toolbar timetable-filters">
       <div className="field"><Label htmlFor="teacher-filter">{t("Filter by teacher")}</Label><Select id="teacher-filter" value={teacherFilter} onChange={(event) => setTeacherFilter(event.target.value)}><option value="all">{t("All teachers")}</option>{teachers.map((teacher) => <option key={teacher.id} value={teacher.id}>{teacher.name}</option>)}</Select></div>
       <div className="field"><Label htmlFor="class-filter">{t("Filter by class")}</Label><Select id="class-filter" value={classFilter} onChange={(event) => setClassFilter(event.target.value)}><option value="all">{t("All classes")}</option>{picker.groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</Select></div>
     </div>
+    <div className="mb-3 flex flex-wrap items-center gap-4 text-xs text-muted-foreground" aria-label={t("Session status legend")}>
+      <span className="inline-flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-emerald-500" />{t("In progress")}</span>
+      <span className="inline-flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-amber-500" />{t("Starting soon")}</span>
+      <span className="inline-flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-sky-500" />{t("Scheduled")}</span>
+      <span className="inline-flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-muted-foreground/50" />{t("Completed")}</span>
+      <span className="inline-flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-destructive" />{t("Cancelled")}</span>
+    </div>
     {loading ? <div className="panel empty-state"><div className="empty-title">{t("Loading your timetable…")}</div></div>
-      : grouped.length === 0 ? <div className="panel empty-state"><div className="empty-icon"><CalendarDays size={19} /></div><div className="empty-title">{t("Nothing scheduled here")}</div><div className="empty-copy">{t("Create a study session or set a weekly class pattern to fill this day.")}</div><Button><Plus size={14} /> {t("Create session")}</Button></div>
-      : <div className="agenda">{grouped.map(([day, items]) => <section key={day} className="panel agenda-day">
+      : view === "day" && grouped.length === 0 ? <div className="panel empty-state"><div className="empty-icon"><CalendarDays size={19} /></div><div className="empty-title">{t("Nothing scheduled here")}</div><div className="empty-copy">{t("Create a study session or set a weekly class pattern to fill this day.")}</div><Button type="button" onClick={() => setCreating(true)}><Plus size={14} /> {t("Create session")}</Button></div>
+      : <div className={view === "week" ? "grid gap-3 md:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7" : "agenda"}>{grouped.map(([day, items]) => <section key={day} className="panel agenda-day">
         <div className="panel-header"><div><div className="panel-title">{dateLabel(`${day}T12:00:00Z`)}</div><p className="panel-subtitle">{t(items.length === 1 ? "{count} session" : "{count} sessions", { count: items.length })}</p></div></div>
-        <div className="agenda-list">{items.map((session) => <Link key={session.id} href={`/sessions/${session.id}`} className="agenda-row">
+        {items.length === 0 ? <p className="empty-copy" style={{ padding: "0 18px 18px" }}>{t("No sessions")}</p> : view === "week" ? <div className="flex flex-col gap-2 px-3 pb-3">{items.map((session) => { const style = sessionAppearance(session, Date.now()); return <Link key={session.id} href={`/sessions/${session.id}`} className={`flex flex-col gap-1 rounded-lg border p-2.5 text-xs transition-colors ${style.cardClass}`}>
+          <div className="font-semibold text-foreground">{timeLabel(session.startsAt)}–{timeLabel(session.endsAt)}</div>
+          <div className="font-bold text-foreground leading-snug">{session.title}</div>
+          <div className="text-muted-foreground">{session.group?.name ?? t("Study session")} · {session.teacher.name}</div>
+          {session.location && <div className="inline-flex items-center gap-1 text-muted-foreground"><MapPin size={11} />{session.location}</div>}
+          <div className="pt-1"><Badge variant={style.badgeVariant}>{t(style.label)}</Badge></div>
+        </Link>; })}</div> : <div className="agenda-list">{items.map((session) => { const style = sessionAppearance(session, Date.now()); return <Link key={session.id} href={`/sessions/${session.id}`} className={`agenda-row rounded-lg border px-3 transition-colors ${style.cardClass}`}>
           <div className="agenda-time"><strong>{timeLabel(session.startsAt)}</strong><span>{timeLabel(session.endsAt)}</span></div>
-          <div className={`agenda-stripe ${session.group ? "class" : "study"}`} />
+          <div className={`agenda-stripe ${style.stripeClass}`} />
           <div className="agenda-copy">
             <div className="agenda-title">{session.title}</div>
             <div className="agenda-meta">{dateLabel(session.startsAt)} · {session.group?.name ?? t("Study session")} · {session.teacher.name}</div>
             <div className="agenda-students">{session.participants.map((participant) => participant.learner.name).join(", ") || t("No students selected")}</div>
           </div>
           {session.location && <span className="agenda-location"><MapPin size={12} />{session.location}</span>}
-          <Badge variant={session.status === "COMPLETED" ? "default" : "secondary"}>{t(session.status.replaceAll("_", " ").toLowerCase())}</Badge>
-        </Link>)}</div>
+          <Badge variant={style.badgeVariant}>{t(style.label)}</Badge>
+        </Link>; })}</div>}
       </section>)}</div>}
-    {creating && <CreateSessionModal picker={picker} teachers={teachers} manager={manager} userId={userId} onClose={() => setCreating(false)} onSaved={async () => { setCreating(false); await load(); }} />}
+    {creating && <CreateSessionModal picker={picker} teachers={teachers} manager={manager} userId={userId} timezone={timezone} onClose={() => setCreating(false)} onSaved={async () => { setCreating(false); await load(); }} />}
   </main>;
 }
 
-function localIso(date: string, time: string) {
-  return new Date(`${date}T${time}:00+07:00`).toISOString();
+function localIso(date: string, time: string, timezone: string) {
+  return zonedDateTimeToIso(date, time, timezone);
 }
 
-function CreateSessionModal({ picker, teachers, manager, userId, onClose, onSaved }: { picker: Picker; teachers: Teacher[]; manager: boolean; userId: string; onClose: () => void; onSaved: () => void }) {
+function CreateSessionModal({ picker, teachers, manager, userId, timezone, onClose, onSaved }: { picker: Picker; teachers: Teacher[]; manager: boolean; userId: string; timezone: string; onClose: () => void; onSaved: () => void }) {
   const { t } = useLanguage();
-  const today = dayKey(new Date());
+  const today = formatDayKey(new Date(), timezone);
   const [title, setTitle] = useState("");
   const [date, setDate] = useState(today);
   const [start, setStart] = useState("17:00");
@@ -170,8 +245,8 @@ function CreateSessionModal({ picker, teachers, manager, userId, onClose, onSave
           title: title || groups.find((group) => group.id === groupId)?.name || t("Study session"),
           groupId: groupId && groupId !== "one-to-one" ? groupId : null,
           teacherId: manager ? teacherId : undefined,
-          startsAt: localIso(date, start),
-          endsAt: localIso(date, end),
+          startsAt: localIso(date, start, timezone),
+          endsAt: localIso(date, end, timezone),
           location: location || null,
           learnerIds: selected,
         }),
@@ -183,7 +258,7 @@ function CreateSessionModal({ picker, teachers, manager, userId, onClose, onSave
     finally { setBusy(false); }
   }
 
-  return <DialogShell labelledBy="create-session-heading" onClose={onClose}>
+  return <DialogShell labelledBy="create-session-heading" description={t("Pick students from your classes first, then from any class in the workspace.")} onClose={onClose}>
     <header className="modal-head"><div><h2 id="create-session-heading">{t("Create a study session")}</h2><p>{t("Pick students from your classes first, then from any class in the workspace.")}</p></div><Button variant="ghost" size="sm" onClick={onClose} aria-label={t("Close")}><X size={17} /></Button></header>
     <form className="modal-body" onSubmit={submit}>
       <div className="form-grid">

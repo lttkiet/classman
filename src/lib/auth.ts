@@ -1,4 +1,5 @@
 import { betterAuth } from "better-auth";
+import { twoFactor } from "better-auth/plugins";
 import { prismaAdapter } from "better-auth/adapters/prisma";
 import { db } from "@/lib/db";
 import { sendEmail } from "@/lib/email";
@@ -62,8 +63,30 @@ const baseURL: string | {
 export const auth = betterAuth({
   appName: "Classman",
   baseURL,
+  ...(process.env.NODE_ENV === "development"
+    ? {
+        trustedOrigins: [
+          ...(configuredUrl ? [new URL(configuredUrl).origin] : []),
+          "http://localhost:3000",
+          "http://127.0.0.1:3000",
+          "http://[::1]:3000",
+        ],
+      }
+    : {}),
   secret: process.env.BETTER_AUTH_SECRET,
   database: prismaAdapter(db, { provider: "postgresql" }),
+  plugins: [twoFactor({ issuer: "Classman" })],
+  user: {
+    deleteUser: {
+      enabled: true,
+    },
+    changeEmail: {
+      enabled: true,
+      sendChangeEmailConfirmation: async ({ user, newEmail, url }) => {
+        await sendEmail(user.email, "Confirm your Classman email change", `Confirm the change to ${newEmail}: ${url}`);
+      },
+    },
+  },
   emailAndPassword: {
     enabled: true,
     requireEmailVerification: true,

@@ -1,7 +1,13 @@
-import { libraryDocumentSchema } from "../src/lib/validation.ts";
+import { centerSchema, libraryDocumentSchema } from "../src/lib/validation.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { resourceSchemas } from "../src/lib/validation.ts";
+
+test("validates workspace timezone and currency formats", () => {
+  assert.equal(centerSchema.safeParse({ name: "Bright Path", timezone: "Asia/Ho_Chi_Minh", currency: "VND" }).success, true);
+  assert.equal(centerSchema.safeParse({ name: "Bright Path", timezone: "Not/A_Timezone", currency: "VND" }).success, false);
+  assert.equal(centerSchema.safeParse({ name: "Bright Path", timezone: "UTC", currency: "US" }).success, false);
+});
 
 test("validates learner records and rejects incomplete names", () => {
   assert.equal(resourceSchemas.learners.safeParse({ name: "Ari Nguyen", email: "ari@example.test" }).success, true);

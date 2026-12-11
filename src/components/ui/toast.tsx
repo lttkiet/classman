@@ -19,8 +19,8 @@ const Toast = React.forwardRef<
   const Icon = variant === "destructive" ? AlertCircle : variant === "success" ? CheckCircle2 : Info;
   const tone: Record<ToastVariant, string> = {
     default: "border-border bg-card text-card-foreground",
-    destructive: "border-destructive/40 bg-destructive/10 text-destructive",
-    success: "border-emerald-600/30 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300",
+    destructive: "border-destructive/50 bg-[#fff3f2] text-destructive dark:bg-[#2b1717]",
+    success: "border-emerald-600/35 bg-[#eef7f2] text-emerald-900 dark:bg-[#16271f] dark:text-emerald-200",
   };
 
   return (

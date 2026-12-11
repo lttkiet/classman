@@ -40,6 +40,20 @@ async function main() {
   await db.groupLearner.upsert({ where: { groupId_learnerId: { groupId: group.id, learnerId: learners[0].id } }, create: { groupId: group.id, learnerId: learners[0].id }, update: {} });
   await db.groupLearner.upsert({ where: { groupId_learnerId: { groupId: group.id, learnerId: learners[2].id } }, create: { groupId: group.id, learnerId: learners[2].id }, update: {} });
   await db.groupLearner.upsert({ where: { groupId_learnerId: { groupId: class6b.id, learnerId: learners[1].id } }, create: { groupId: class6b.id, learnerId: learners[1].id }, update: {} });
+  for (const [learner, targetGroup] of [
+    [learners[0], group],
+    [learners[1], class6b],
+    [learners[2], group],
+  ] as const) {
+    const existingEnrolment = await db.enrolment.findFirst({
+      where: { centerId, learnerId: learner.id, groupId: targetGroup.id, status: "ACTIVE" },
+    });
+    if (!existingEnrolment) {
+      await db.enrolment.create({
+        data: { centerId, learnerId: learner.id, groupId: targetGroup.id, teacherId, status: "ACTIVE" },
+      });
+    }
+  }
   const nextDay = new Date(); nextDay.setDate(nextDay.getDate() + 1); nextDay.setHours(10, 0, 0, 0);
   const endDay = new Date(nextDay); endDay.setHours(11, 0, 0, 0);
   if (!(await db.teachingSession.findFirst({ where: { centerId, title: "Conversation practice" } }))) {

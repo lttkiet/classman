@@ -7,6 +7,7 @@ const envPath = ".env";
 const defaults = {
   NODE_ENV: "development",
   DATABASE_URL: "postgresql://postgres:postgres@localhost:5432/teach_portal?schema=public",
+  POSTGRES_HOST_PORT: "5432",
   BETTER_AUTH_SECRET: randomBytes(32).toString("hex"),
   BETTER_AUTH_URL: "http://localhost:3000",
   APP_URL: "http://localhost:3000",
@@ -56,6 +57,10 @@ function assertDevelopmentEnvironment(values) {
   }
   const databaseUrl = new URL(values.get("DATABASE_URL"));
   if (!new Set(["localhost", "127.0.0.1", "::1"]).has(databaseUrl.hostname)) throw new Error("DATABASE_URL must point to a local database for development setup.");
+  const postgresHostPort = Number(values.get("POSTGRES_HOST_PORT"));
+  if (!Number.isInteger(postgresHostPort) || postgresHostPort < 1 || postgresHostPort > 65535) {
+    throw new Error("POSTGRES_HOST_PORT must be a valid TCP port number.");
+  }
 }
 
 function run(command, args, options = {}) {

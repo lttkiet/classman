@@ -1,8 +1,6 @@
-import { StudentPage } from "@/components/StudentPage";
-import { requireWorkspace } from "@/lib/workspace";
+import { redirect } from "next/navigation";
 
-export default async function Page({ params }: { params: Promise<{ id: string }> }) {
-  await requireWorkspace();
+export default async function LegacyLearnerRedirect({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  return <StudentPage learnerId={id} />;
+  redirect(`/students/${id}`);
 }
