@@ -74,12 +74,13 @@ export function PortalShell({ children, userName, centerName, centerMode, role, 
   const { language, t } = useLanguage();
   const { showToast } = useToast();
   const isManager = role === "OWNER" || role === "MANAGER";
-  const isDetailRoute = pathname.startsWith("/students/") || pathname.startsWith("/classes/") || pathname.startsWith("/sessions/");
+  const isDetailRoute = pathname.startsWith("/students/") || pathname.startsWith("/classes/") || pathname.startsWith("/sessions/") || pathname.startsWith("/grades/");
   const matchedNav =
     nav.find((item) => item.href === pathname)
     ?? (pathname.startsWith("/students/") ? nav.find((item) => item.href === "/students")
       : pathname.startsWith("/classes/") ? nav.find((item) => item.href === "/classes")
       : pathname.startsWith("/sessions/") ? nav.find((item) => item.href === "/timetable")
+      : pathname.startsWith("/grades/") ? nav.find((item) => item.href === "/grades")
       : undefined);
   const page = t(matchedNav?.label ?? "Workspace");
 
@@ -159,22 +160,22 @@ export function PortalShell({ children, userName, centerName, centerMode, role, 
       <div className="sidebar-bottom"><div className="profile-row"><Link href="/account" className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg py-0.5 hover:opacity-85" onClick={() => setMenuOpen(false)}><div className="profile-avatar">{userName.split(" ").map((part) => part[0]).join("").slice(0, 2).toUpperCase()}</div><div className="profile-meta"><div className="profile-name">{userName}</div><div className="profile-role">{t(role.toLowerCase())}</div></div></Link><Button variant="ghost" size="sm" className="signout" onClick={signOut} aria-label={t("Sign out")} title={t("Sign out")}><LogOut size={15} /></Button></div></div>
     </aside>
     <div className="main-area" id="workspace-content" tabIndex={-1}>
-      <header className="topbar"><div style={{ display: "flex", alignItems: "center", gap: 12 }}><Button variant="ghost" size="icon" className="mobile-menu-button" onClick={() => setMenuOpen(true)} aria-label={t("Open menu")} aria-expanded={menuOpen} aria-controls="workspace-navigation"><Menu size={16} /></Button><nav className="crumb" aria-label={t("Breadcrumb")}><Link href="/dashboard" className="hover:underline">Classman</Link><span>/</span>{isDetailRoute && matchedNav ? <><strong><Link href={matchedNav.href} className="hover:underline">{page}</Link></strong></> : <strong>{page}</strong>}</nav></div><div className="topbar-right"><Button type="button" variant="outline" size="sm" className="h-8 gap-2 px-2.5 text-xs text-muted-foreground" onClick={() => { setJumpQuery(""); setJumpOpen(true); }} aria-label={t("Quick jump")}><Search size={13} /><span className="hidden sm:inline">{t("Jump to…")}</span><kbd className="hidden rounded border border-border bg-muted px-1.5 py-0.5 text-[10px] font-medium md:inline">⌘K</kbd></Button><span className="today-label">{formatShortDate(new Date(), language, timezone)}</span><LanguageSelect /><Button variant="ghost" size="sm" onClick={toggleTheme} aria-label={theme === "light" ? t("Switch to dark mode") : t("Switch to light mode")}>{theme === "light" ? <Moon size={15} /> : <Sun size={15} />}</Button></div></header>
+      <header className="topbar"><div style={{ display: "flex", alignItems: "center", gap: 12 }}><Button variant="ghost" size="icon" className="mobile-menu-button" onClick={() => setMenuOpen(true)} aria-label={t("Open menu")} aria-expanded={menuOpen} aria-controls="workspace-navigation"><Menu size={16} /></Button><nav className="crumb" aria-label={t("Breadcrumb")}><Link href="/dashboard" className="hover:underline">Classman</Link><span>/</span>{isDetailRoute && matchedNav ? <><strong><Link href={matchedNav.href} className="hover:underline">{page}</Link></strong></> : <strong>{page}</strong>}</nav></div><div className="topbar-right"><Button type="button" variant="outline" size="sm" className="h-9 gap-2 px-3 text-xs text-muted-foreground" onClick={() => { setJumpQuery(""); setJumpOpen(true); }} aria-label={t("Quick jump")} aria-keyshortcuts="Control+K Meta+K"><Search size={13} /><span className="hidden sm:inline">{t("Jump to…")}</span><kbd className="hidden rounded border border-border bg-muted px-1.5 py-0.5 text-[10px] font-medium md:inline">⌘K</kbd></Button><span className="today-label">{formatShortDate(new Date(), language, timezone)}</span><LanguageSelect /><Button variant="ghost" size="sm" className="min-h-9 min-w-9" onClick={toggleTheme} aria-label={theme === "light" ? t("Switch to dark mode") : t("Switch to light mode")}>{theme === "light" ? <Moon size={15} /> : <Sun size={15} />}</Button></div></header>
       {children}
-      {jumpOpen && <DialogShell labelledBy="quick-jump-heading" description={t("Search pages and jump directly to any workspace section.")} onClose={() => setJumpOpen(false)}>
+      {jumpOpen && <DialogShell labelledBy="quick-jump-heading" description={t("Search pages, students and classes.")} onClose={() => setJumpOpen(false)}>
         <header className="modal-head"><div><h2 id="quick-jump-heading">{t("Quick jump")}</h2></div><Button variant="ghost" size="sm" onClick={() => setJumpOpen(false)} aria-label={t("Close")}><X size={17} /></Button></header>
         <div className="modal-body">
           <label className="search-field mb-3"><Search size={14} /><Input autoFocus aria-label={t("Jump to…")} placeholder={t("Search pages, students, or classes…")} value={jumpQuery} onChange={(event) => setJumpQuery(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && firstJumpHref) { event.preventDefault(); setJumpOpen(false); router.push(firstJumpHref); } }} /></label>
           <div className="flex max-h-72 flex-col gap-1 overflow-y-auto">
             {matchingStudents.map((student) => (
-              <Link key={student.id} href={`/students/${student.id}`} onClick={() => setJumpOpen(false)} className="flex items-center gap-3 rounded-lg px-3 py-2 text-sm hover:bg-accent">
+              <Link key={student.id} href={`/students/${student.id}`} onClick={() => setJumpOpen(false)} className="flex min-h-11 items-center gap-3 rounded-lg px-3 py-2 text-sm hover:bg-accent">
                 <GraduationCap size={15} className="text-muted-foreground" />
                 <span className="font-medium">{student.name}</span>
                 <span className="ml-auto text-xs text-muted-foreground">{t("Student")}</span>
               </Link>
             ))}
             {matchingClasses.map((cls) => (
-              <Link key={cls.id} href={`/classes/${cls.id}`} onClick={() => setJumpOpen(false)} className="flex items-center gap-3 rounded-lg px-3 py-2 text-sm hover:bg-accent">
+              <Link key={cls.id} href={`/classes/${cls.id}`} onClick={() => setJumpOpen(false)} className="flex min-h-11 items-center gap-3 rounded-lg px-3 py-2 text-sm hover:bg-accent">
                 <UsersRound size={15} className="text-muted-foreground" />
                 <span className="font-medium">{cls.name}</span>
                 <span className="ml-auto text-xs text-muted-foreground">{t("Class")}</span>
@@ -182,7 +183,7 @@ export function PortalShell({ children, userName, centerName, centerMode, role, 
             ))}
             {jumpItems.map((item) => {
               const Icon = item.icon;
-              return <Link key={item.href} href={item.href} onClick={() => setJumpOpen(false)} className="flex items-center gap-3 rounded-lg px-3 py-2 text-sm hover:bg-accent">
+              return <Link key={item.href} href={item.href} onClick={() => setJumpOpen(false)} className="flex min-h-11 items-center gap-3 rounded-lg px-3 py-2 text-sm hover:bg-accent">
                 <Icon size={15} className="text-muted-foreground" />
                 <span className="font-medium">{t(item.label)}</span>
                 <span className="ml-auto text-xs text-muted-foreground">{item.href}</span>

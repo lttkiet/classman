@@ -26,7 +26,8 @@ type GradeClass = {
   startDate: string | null;
   endDate: string | null;
   mainTeacher: { id: string; name: string; email: string } | null;
-  enrolments: { id: string }[];
+  learners: { learnerId: string }[];
+  enrolments: { learnerId: string }[];
   schedulePatterns: { id: string; weekdays: string; startTime: string; endTime: string }[];
 };
 
@@ -167,8 +168,6 @@ export function GradePage({ gradeId }: { gradeId: string }) {
     <main className="page-content">
       <div className="page-heading">
         <div>
-          <Link href="/grades" className="text-link">← {t("Grades")}</Link>
-          <div className="eyebrow">{t("Grade")}</div>
           <div className="flex flex-wrap items-center gap-2.5">
             <h1>{data.name}</h1>
             <Badge variant={data.status === "ACTIVE" ? "default" : "secondary"}>
@@ -218,15 +217,15 @@ export function GradePage({ gradeId }: { gradeId: string }) {
         </div>
 
         <div className="table-wrap">
-          <Table className="data-table">
+          <Table className="data-table compact-table">
             <thead>
               <tr>
                 <th>{t("Class")}</th>
-                <th>{t("Subject")}</th>
-                <th>{t("Level")}</th>
-                <th>{t("Main teacher")}</th>
-                <th>{t("Period")}</th>
-                <th>{t("Weekly schedule")}</th>
+                <th className="hidden md:table-cell">{t("Subject")}</th>
+                <th className="hidden md:table-cell">{t("Level")}</th>
+                <th className="hidden md:table-cell">{t("Main teacher")}</th>
+                <th className="hidden md:table-cell">{t("Period")}</th>
+                <th className="hidden md:table-cell">{t("Weekly schedule")}</th>
                 <th>{t("Students")}</th>
                 <th>{t("Status")}</th>
               </tr>
@@ -242,12 +241,12 @@ export function GradePage({ gradeId }: { gradeId: string }) {
                       <div className="person-sub">{cls.description}</div>
                     )}
                   </td>
-                  <td>{cls.subject || "—"}</td>
-                  <td>{cls.level || "—"}</td>
-                  <td>{cls.mainTeacher?.name || "—"}</td>
-                  <td>{formatPeriod(cls.startDate, cls.endDate)}</td>
-                  <td>{formatSchedule(cls.schedulePatterns)}</td>
-                  <td>{cls.enrolments.length}</td>
+                  <td className="hidden md:table-cell">{cls.subject || "—"}</td>
+                  <td className="hidden md:table-cell">{cls.level || "—"}</td>
+                  <td className="hidden md:table-cell">{cls.mainTeacher?.name || "—"}</td>
+                  <td className="hidden md:table-cell">{formatPeriod(cls.startDate, cls.endDate)}</td>
+                  <td className="hidden md:table-cell">{formatSchedule(cls.schedulePatterns)}</td>
+                  <td>{new Set([...cls.learners.map((entry) => entry.learnerId), ...cls.enrolments.map((entry) => entry.learnerId)]).size}</td>
                   <td>
                     <Badge variant={cls.status === "ACTIVE" ? "default" : "secondary"}>
                       {t(cls.status === "ACTIVE" ? "Active" : "Archived")}
@@ -262,7 +261,7 @@ export function GradePage({ gradeId }: { gradeId: string }) {
                       <GraduationCap size={20} color="var(--green)" />
                       <div className="empty-title">{t("No classes yet")}</div>
                       <Button asChild variant="outline" size="sm">
-                        <Link href="/classes">{t("+ Class")}</Link>
+                        <Link href="/classes">{t("Add class")}</Link>
                       </Button>
                     </div>
                   </td>
@@ -303,7 +302,7 @@ export function GradePage({ gradeId }: { gradeId: string }) {
       </section>
 
       {editing && (
-        <DialogShell labelledBy="edit-grade-heading" description={t("Edit grade")} onClose={() => setEditing(false)}>
+        <DialogShell labelledBy="edit-grade-heading" onClose={() => setEditing(false)}>
           <header className="modal-head">
             <div>
               <h2 id="edit-grade-heading">{t("Edit grade")}</h2>

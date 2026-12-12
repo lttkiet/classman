@@ -49,17 +49,17 @@ function sessionAppearance(session: Session, nowMs: number) {
   }
   if (startMs <= nowMs && endMs >= nowMs) {
     return {
-      cardClass: "border-emerald-500/60 bg-emerald-500/10 hover:bg-emerald-500/15",
-      stripeClass: "bg-emerald-500",
-      badgeVariant: "default" as const,
+      cardClass: "border-amber-500/60 bg-amber-500/10 hover:bg-amber-500/15",
+      stripeClass: "bg-amber-500",
+      badgeVariant: "warning" as const,
       label: "In progress",
     };
   }
   if (startMs > nowMs && startMs - nowMs <= SOON_WINDOW_MS) {
     return {
-      cardClass: "border-amber-500/60 bg-amber-500/10 hover:bg-amber-500/15",
-      stripeClass: "bg-amber-500",
-      badgeVariant: "secondary" as const,
+      cardClass: "border-sky-500/60 bg-sky-500/10 hover:bg-sky-500/15",
+      stripeClass: "bg-sky-500",
+      badgeVariant: "info" as const,
       label: "Starting soon",
     };
   }
@@ -72,8 +72,8 @@ function sessionAppearance(session: Session, nowMs: number) {
     };
   }
   return {
-    cardClass: "border-sky-500/40 bg-sky-500/5 hover:bg-sky-500/10",
-    stripeClass: "bg-sky-500",
+    cardClass: "border-border bg-background hover:bg-muted/40",
+    stripeClass: "bg-muted-foreground/30",
     badgeVariant: "outline" as const,
     label: "Scheduled",
   };
@@ -154,7 +154,7 @@ export function TimetablePage({ role, userId }: { role: string; userId: string }
 
   return <main className="page-content">
     <div className="page-heading">
-      <div><div className="eyebrow">{t("Your teaching week")}</div><h1>{t("Timetable")}</h1><p>{t("Class lessons and cross-class study sessions, with dates shown alongside times.")}</p></div>
+      <div><h1>{t("Timetable")}</h1></div>
       <Button onClick={() => setCreating(true)}><Plus size={15} /> {t("Create session")}</Button>
     </div>
     {error && <div className="auth-error" role="alert" style={{ marginBottom: 14 }}>{t(error)}<Button variant="ghost" size="sm" onClick={() => setError("")} aria-label={t("Dismiss error")}><X size={13} /></Button></div>}
@@ -175,14 +175,14 @@ export function TimetablePage({ role, userId }: { role: string; userId: string }
       <div className="field"><Label htmlFor="class-filter">{t("Filter by class")}</Label><Select id="class-filter" value={classFilter} onChange={(event) => setClassFilter(event.target.value)}><option value="all">{t("All classes")}</option>{picker.groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</Select></div>
     </div>
     <div className="mb-3 flex flex-wrap items-center gap-4 text-xs text-muted-foreground" aria-label={t("Session status legend")}>
-      <span className="inline-flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-emerald-500" />{t("In progress")}</span>
-      <span className="inline-flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-amber-500" />{t("Starting soon")}</span>
-      <span className="inline-flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-sky-500" />{t("Scheduled")}</span>
+      <span className="inline-flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-amber-500" />{t("In progress")}</span>
+      <span className="inline-flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-sky-500" />{t("Starting soon")}</span>
+      <span className="inline-flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-muted-foreground/30" />{t("Scheduled")}</span>
       <span className="inline-flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-muted-foreground/50" />{t("Completed")}</span>
       <span className="inline-flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-destructive" />{t("Cancelled")}</span>
     </div>
     {loading ? <div className="panel empty-state"><div className="empty-title">{t("Loading your timetable…")}</div></div>
-      : view === "day" && grouped.length === 0 ? <div className="panel empty-state"><div className="empty-icon"><CalendarDays size={19} /></div><div className="empty-title">{t("Nothing scheduled here")}</div><div className="empty-copy">{t("Create a study session or set a weekly class pattern to fill this day.")}</div><Button type="button" onClick={() => setCreating(true)}><Plus size={14} /> {t("Create session")}</Button></div>
+      : view === "day" && grouped.length === 0 ? <div className="panel empty-state"><div className="empty-icon"><CalendarDays size={19} /></div><div className="empty-title">{t("Nothing scheduled here")}</div><div className="empty-copy">{t("No sessions on this day.")}</div><Button type="button" onClick={() => setCreating(true)}><Plus size={14} /> {t("Create session")}</Button></div>
       : <div className={view === "week" ? "grid gap-3 md:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7" : "agenda"}>{grouped.map(([day, items]) => <section key={day} className="panel agenda-day">
         <div className="panel-header"><div><div className="panel-title">{dateLabel(`${day}T12:00:00Z`)}</div><p className="panel-subtitle">{t(items.length === 1 ? "{count} session" : "{count} sessions", { count: items.length })}</p></div></div>
         {items.length === 0 ? <p className="empty-copy" style={{ padding: "0 18px 18px" }}>{t("No sessions")}</p> : view === "week" ? <div className="flex flex-col gap-2 px-3 pb-3">{items.map((session) => { const style = sessionAppearance(session, Date.now()); return <Link key={session.id} href={`/sessions/${session.id}`} className={`flex flex-col gap-1 rounded-lg border p-2.5 text-xs transition-colors ${style.cardClass}`}>
@@ -259,7 +259,7 @@ function CreateSessionModal({ picker, teachers, manager, userId, timezone, onClo
   }
 
   return <DialogShell labelledBy="create-session-heading" description={t("Pick students from your classes first, then from any class in the workspace.")} onClose={onClose}>
-    <header className="modal-head"><div><h2 id="create-session-heading">{t("Create a study session")}</h2><p>{t("Pick students from your classes first, then from any class in the workspace.")}</p></div><Button variant="ghost" size="sm" onClick={onClose} aria-label={t("Close")}><X size={17} /></Button></header>
+    <header className="modal-head"><div><h2 id="create-session-heading">{t("Create a study session")}</h2></div><Button variant="ghost" size="sm" onClick={onClose} aria-label={t("Close")}><X size={17} /></Button></header>
     <form className="modal-body" onSubmit={submit}>
       <div className="form-grid">
         <div className="field full"><Label htmlFor="session-title">{t("Session title")} *</Label><Input id="session-title" value={title} onChange={(event) => setTitle(event.target.value)} placeholder={t("Study session")} required /></div>
@@ -271,7 +271,7 @@ function CreateSessionModal({ picker, teachers, manager, userId, timezone, onClo
         {manager && <div className="field"><Label htmlFor="session-teacher">{t("Responsible teacher")} *</Label><Select id="session-teacher" value={teacherId} onChange={(event) => setTeacherId(event.target.value)}>{teachers.map((teacher) => <option key={teacher.id} value={teacher.id}>{teacher.name}</option>)}</Select></div>}
       </div>
       <div className="picker-head"><div><strong>{t("Students")}</strong><span className="field-hint">{t("{count} selected", { count: selected.length })}</span></div><label className="search-field"><Search size={14} /><Input aria-label={t("Search students")} placeholder={t("Search by name…")} value={search} onChange={(event) => setSearch(event.target.value)} /></label></div>
-      <div className="picker-chips">{selected.map((id) => { const student = students.find((item) => item.id === id); return <Button key={id} type="button" variant="ghost" size="sm" onClick={() => toggle(id)}>{student?.name ?? id}<X size={11} /></Button>; })}{selected.length === 0 && <span className="field-hint">{t("No students selected yet.")}</span>}</div>
+      <div className="picker-chips">{selected.map((id) => { const student = students.find((item) => item.id === id); return <Button key={id} type="button" variant="ghost" size="sm" onClick={() => toggle(id)}>{student?.name ?? id}<X size={11} /></Button>; })}</div>
       <div className="student-picker">
         {visibleGroups.map((group) => <section key={group.id} className="picker-group">
           <div className="picker-group-head"><strong>{group.name}</strong><span>{group.isOwn ? t("Your class") : t("Other class")} · {group.students.length}</span></div>

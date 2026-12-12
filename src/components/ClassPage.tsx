@@ -25,6 +25,7 @@ type ClassDetail = {
   mainTeacher: { id: string; name: string; email: string } | null;
   grade: { id: string; name: string; tuitionType?: string | null; tuitionAmount?: number | null; tuitionPeriodType?: string | null; tuitionCredits?: number | null } | null;
   enrolments: { id: string; status: string; startDate: string; endDate: string | null; subject: string | null; learner: { id: string; name: string; level: string | null }; tuitionPlan: { type: string; amount: number; credits: number | null } | null }[];
+  learners: { joinedAt: string; learner: { id: string; name: string; level: string | null } }[];
   schedulePatterns: { id: string; weekdays: string; startTime: string; endTime: string; effectiveFrom: string; effectiveTo: string | null; active: boolean; generatedThrough: string | null }[];
   sessions: { id: string; title: string; startsAt: string; endsAt: string; status: string; teacher: { name: string }; participants: { learner: { name: string } }[]; covers: { teacher: { name: string } }[] }[];
   materials: { id: string; title: string; url: string | null; createdAt: string }[];
@@ -216,9 +217,26 @@ export function ClassPage({ groupId }: { groupId: string }) {
       ? { type: data.grade.tuitionType, amount: data.grade.tuitionAmount, periodType: data.grade.tuitionPeriodType }
       : null;
 
+  const roster = [
+    ...data.enrolments,
+    ...(data.learners ?? [])
+      .filter(({ learner }) => !data.enrolments.some((entry) => entry.learner.id === learner.id))
+      .map(({ learner, joinedAt }) => ({
+        id: `group-${learner.id}`,
+        status: "ACTIVE",
+        startDate: joinedAt,
+        endDate: null,
+        subject: null,
+        learner,
+        tuitionPlan: null,
+        groupOnly: true,
+      })),
+  ];
+  const activeCount = roster.filter((entry) => entry.status === "ACTIVE").length;
+
   return <main className="page-content">
     <div className="page-heading">
-      <div><Link href="/classes" className="text-link">← {t("Classes")}</Link>{(data.subject || data.level || data.grade) && <div className="eyebrow">{[data.subject, data.level].filter(Boolean).join(" · ")}{data.grade ? <>{(data.subject || data.level) ? " · " : ""}<Link href={`/grades/${data.grade.id}`} className="text-link">{data.grade.name}</Link></> : null}</div>}<h1>{data.name}</h1><p>{data.mainTeacher ? t("Main teacher: {name}", { name: data.mainTeacher.name }) : t("No main teacher assigned")} · {t(data.enrolments.filter((item) => item.status === "ACTIVE").length === 1 ? "{count} active student" : "{count} active students", { count: data.enrolments.filter((item) => item.status === "ACTIVE").length })}{(data.startDate || data.endDate) ? ` · ${t("Period")}: ${data.startDate ? date(data.startDate) : "—"} – ${data.endDate ? date(data.endDate) : "—"}` : ""}{effectiveTuition ? ` · ${t(effectiveTuition.type === "PACKAGE" ? "Prepaid package" : effectiveTuition.periodType === "TERM" ? "Per term" : "Monthly")}: ${formatMoney(effectiveTuition.amount, currency, language)}` : ""}</p></div>
+      <div>{(data.subject || data.level || data.grade) && <div className="eyebrow">{[data.subject, data.level].filter(Boolean).join(" · ")}{data.grade ? <>{(data.subject || data.level) ? " · " : ""}<Link href={`/grades/${data.grade.id}`} className="text-link">{data.grade.name}</Link></> : null}</div>}<h1>{data.name}</h1><p>{data.mainTeacher ? t("Main teacher: {name}", { name: data.mainTeacher.name }) : t("No main teacher assigned")} · {t(activeCount === 1 ? "{count} active student" : "{count} active students", { count: activeCount })}{(data.startDate || data.endDate) ? ` · ${t("Period")}: ${data.startDate ? date(data.startDate) : "—"} – ${data.endDate ? date(data.endDate) : "—"}` : ""}{effectiveTuition ? ` · ${t(effectiveTuition.type === "PACKAGE" ? "Prepaid package" : effectiveTuition.periodType === "TERM" ? "Per term" : "Monthly")}: ${formatMoney(effectiveTuition.amount, currency, language)}` : ""}</p></div>
       <div className="lesson-actions">{data.isManager && <Button type="button" variant="outline" onClick={() => setEditingTuition(true)}><ReceiptText size={14} />{t("Tuition")}</Button>}<Button type="button" variant="outline" onClick={openEdit}><Pencil size={14} />{t("Edit")}</Button><Button asChild variant="secondary"><Link href={`/transfers?class=${groupId}`}><ArrowRightLeft size={14} />{t("Transfer")}</Link></Button></div>
     </div>
     {error && <div className="auth-error" role="alert">{t(error)}<Button variant="ghost" size="sm" onClick={() => setError("")}><X size={13} /></Button></div>}
@@ -226,14 +244,14 @@ export function ClassPage({ groupId }: { groupId: string }) {
     <div className="dashboard-grid" style={{ gridTemplateColumns: "minmax(0,1.2fr) minmax(300px,.8fr)", alignItems: "start" }}>
       <div style={{ display: "flex", flexDirection: "column", gap: 18, minWidth: 0 }}>
         <section className="panel">
-          <div className="panel-header"><div><h2 className="panel-title">{t("Roster")}</h2></div><Badge>{data.enrolments.filter((item) => item.status === "ACTIVE").length}</Badge></div>
-          <div className="table-wrap"><Table className="data-table"><thead><tr><th>{t("Student")}</th><th>{t("Started")}</th><th>{t("Tuition")}</th><th>{t("Status")}</th><th /></tr></thead><tbody>{data.enrolments.map((enrolment) => <tr key={enrolment.id}><td><Link href={`/students/${enrolment.learner.id}`} className="person-name">{enrolment.learner.name}</Link></td><td>{date(enrolment.startDate)}</td><td>{enrolment.tuitionPlan ? `${t(enrolment.tuitionPlan.type === "PACKAGE" ? "Package" : "Fixed period")} · ${enrolment.tuitionPlan.credits ?? ""}` : t("Not set")}</td><td><Badge variant={enrolment.status === "ACTIVE" ? "default" : "secondary"}>{t(enrolment.status.toLowerCase())}</Badge></td><td>{enrolment.status === "ACTIVE" && <Button variant="ghost" size="sm" onClick={() => void removeEnrolment(enrolment.id, enrolment.learner.name)} aria-label={t("End enrolment")}><Trash2 size={13} /></Button>}</td></tr>)}{!data.enrolments.length && <tr><td colSpan={5}><p className="empty-copy" style={{ margin: 0, padding: "16px 0" }}>{t("No students yet")}</p></td></tr>}</tbody></Table></div>
+          <div className="panel-header"><div><h2 className="panel-title">{t("Roster")}</h2></div><Badge>{activeCount}</Badge></div>
+          <div className="table-wrap"><Table className="data-table compact-table"><thead><tr><th>{t("Student")}</th><th className="hidden md:table-cell">{t("Started")}</th><th className="hidden md:table-cell">{t("Tuition")}</th><th>{t("Status")}</th><th /></tr></thead><tbody>{roster.map((enrolment) => <tr key={enrolment.id}><td><Link href={`/students/${enrolment.learner.id}`} className="person-name text-link">{enrolment.learner.name}</Link></td><td className="hidden md:table-cell">{date(enrolment.startDate)}</td><td className="hidden md:table-cell">{enrolment.tuitionPlan ? `${t(enrolment.tuitionPlan.type === "PACKAGE" ? "Package" : "Fixed period")} · ${enrolment.tuitionPlan.credits ?? ""}` : t("Not set")}</td><td><Badge variant={enrolment.status === "ACTIVE" ? "default" : "secondary"}>{t(enrolment.status.toLowerCase())}</Badge></td><td>{enrolment.status === "ACTIVE" && !("groupOnly" in enrolment) && <Button variant="ghost" size="sm" onClick={() => void removeEnrolment(enrolment.id, enrolment.learner.name)} aria-label={t("End enrolment")}><Trash2 size={13} /></Button>}</td></tr>)}{!roster.length && <tr><td colSpan={5}><p className="empty-copy" style={{ margin: 0, padding: "16px 0" }}>{t("No students yet")}</p></td></tr>}</tbody></Table></div>
           <form className="inline-form roster-form" onSubmit={(event) => void enrol(event)}>
-            <div className="field"><Label htmlFor="learnerId">{t("Add a student…")}</Label><Select id="learnerId" name="learnerId" required><option value="">{t("Add a student…")}</option>{learners.filter((learner) => !data.enrolments.some((enrolment) => enrolment.learner.id === learner.id && enrolment.status === "ACTIVE")).map((learner) => <option key={learner.id} value={learner.id}>{learner.name}</option>)}</Select></div>
-            <div className="field"><Label htmlFor="startDate">{t("Start date")}</Label><Input id="startDate" name="startDate" type="date" /></div>
-            <div className="field"><Label htmlFor="tuitionType">{t("Tuition plan")}</Label><Select id="tuitionType" name="tuitionType"><option value="">{t("No tuition plan yet")}</option><option value="FIXED_PERIOD">{t("Fixed period")}</option><option value="PACKAGE">{t("Prepaid package")}</option></Select></div>
-            <div className="field"><Label htmlFor="amount">{t("Amount")}</Label><Input id="amount" name="amount" type="number" min="0" placeholder={t("Amount")} /></div>
-            <div className="field"><Label htmlFor="credits">{t("Credits")}</Label><Input id="credits" name="credits" type="number" min="0" placeholder={t("Credits")} /></div>
+            <div className="field"><Label htmlFor="learnerId">{t("Student")}</Label><Select id="learnerId" name="learnerId" required><option value="">{t("Select student")}</option>{learners.filter((learner) => !roster.some((entry) => entry.learner.id === learner.id && entry.status === "ACTIVE")).map((learner) => <option key={learner.id} value={learner.id}>{learner.name}</option>)}</Select></div>
+            <div className="field"><Label htmlFor="startDate">{t("Start")}</Label><Input id="startDate" name="startDate" type="date" /></div>
+            <div className="field"><Label htmlFor="tuitionType">{t("Plan")}</Label><Select id="tuitionType" name="tuitionType"><option value="">{t("No plan")}</option><option value="FIXED_PERIOD">{t("Fixed period")}</option><option value="PACKAGE">{t("Prepaid package")}</option></Select></div>
+            <div className="field"><Label htmlFor="amount">{t("Amount")}</Label><Input id="amount" name="amount" type="number" min="0" /></div>
+            <div className="field"><Label htmlFor="credits">{t("Credits")}</Label><Input id="credits" name="credits" type="number" min="0" /></div>
             <Button type="submit"><Plus size={13} />{t("Enrol")}</Button>
           </form>
         </section>
@@ -264,8 +282,8 @@ export function ClassPage({ groupId }: { groupId: string }) {
             {data.grade && (
               <div style={{ padding: "12px 18px", borderTop: "1px solid var(--border)" }}>
                 <div className="flex items-center justify-between gap-2 mb-2">
-                  <strong className="text-xs uppercase tracking-wide text-muted-foreground">{t("Grade materials ({grade})", { grade: data.grade.name })}</strong>
-                  <Link href={`/grades/${data.grade.id}`} className="text-link text-xs">{data.grade.name}</Link>
+                  <strong className="text-xs uppercase tracking-wide text-muted-foreground">{t("Grade materials")}</strong>
+                  <Link href={`/grades/${data.grade.id}`} className="text-link inline-flex min-h-9 items-center text-xs">{data.grade.name}</Link>
                 </div>
                 {data.gradeDocuments.map((document) => (
                   <div className="record-line" key={document.id} style={{ paddingLeft: 0, paddingRight: 0 }}>
@@ -277,16 +295,16 @@ export function ClassPage({ groupId }: { groupId: string }) {
                     <a href={`/api/v1/library/${document.id}`} className="text-link">{t("Download")}</a>
                   </div>
                 ))}
-                {!data.gradeDocuments.length && <p className="field-hint">{t("No materials attached to this grade yet.")} <Link href="/library" className="text-link">{t("Manage in Materials library")}</Link></p>}
+                {!data.gradeDocuments.length && <p className="field-hint">{t("No grade materials yet.")} <Link href="/library" className="text-link">{t("Add in library")}</Link></p>}
               </div>
             )}
-            <form className="inline-form" onSubmit={(event) => void addMaterial(event)}><div className="field"><Label htmlFor="material-title">{t("Material title")}</Label><Input id="material-title" name="title" placeholder={t("Material title")} required /></div><div className="field"><Label htmlFor="material-url">{t("Link")}</Label><Input id="material-url" name="url" type="url" placeholder={t("Link")} /></div><Button type="submit"><Plus size={13} />{t("Add")}</Button></form>
+            <form className="inline-form" onSubmit={(event) => void addMaterial(event)}><div className="field"><Label htmlFor="material-title">{t("Material title")}</Label><Input id="material-title" name="title" required /></div><div className="field"><Label htmlFor="material-url">{t("Link")}</Label><Input id="material-url" name="url" type="url" /></div><Button type="submit"><Plus size={13} />{t("Add")}</Button></form>
           </div>
         </section>
       </div>
     </div>
 
-    {editing && <DialogShell labelledBy="edit-class-heading" description={t("Details are saved to your center workspace.")} onClose={() => setEditing(false)}>
+    {editing && <DialogShell labelledBy="edit-class-heading" onClose={() => setEditing(false)}>
       <header className="modal-head"><div><h2 id="edit-class-heading">{t("Edit class")}</h2></div><Button variant="ghost" size="sm" onClick={() => setEditing(false)} aria-label={t("Close")}><X size={17} /></Button></header>
       <form className="modal-body" onSubmit={(event) => void saveClass(event)}>
         <div className="form-grid">

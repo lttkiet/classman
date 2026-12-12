@@ -207,7 +207,6 @@ export default async function DashboardPage() {
           <div className="eyebrow">{ctx.center.name}</div>
           <h1>{t("Today")}</h1>
         </div>
-        <div className="text-sm font-medium text-muted-foreground">{formatShortDate(now, language, timezone)}</div>
       </div>
 
       <section className="quick-actions" aria-label={t("Quick actions")}>
@@ -320,7 +319,7 @@ export default async function DashboardPage() {
             )) : (
               <div className="empty-state" style={{ minHeight: 150 }}>
                 <div className="empty-title">{t("Nothing scheduled today")}</div>
-                <Link href="/timetable" className="text-link">{t("+ Session")}</Link>
+                <Link href="/timetable" className="text-link">{t("Add session")}</Link>
               </div>
             )}
           </div>
@@ -393,7 +392,7 @@ export default async function DashboardPage() {
               <div className="empty-state">
                 <div className="empty-icon"><BookOpenCheck size={19} /></div>
                 <div className="empty-title">{t("No upcoming sessions")}</div>
-                <Link href="/timetable" className="text-link">{t("+ Session")}</Link>
+                <Link href="/timetable" className="text-link">{t("Add session")}</Link>
               </div>
             )}
           </div>

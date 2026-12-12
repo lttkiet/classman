@@ -20,7 +20,7 @@ const Checkbox = React.forwardRef<
   <CheckboxPrimitive.Root
     ref={ref}
     className={cn(
-      "peer inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] border border-input bg-background text-primary shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 data-[state=checked]:border-primary data-[state=checked]:bg-primary data-[state=checked]:text-primary-foreground data-[state=indeterminate]:border-primary data-[state=indeterminate]:bg-primary data-[state=indeterminate]:text-primary-foreground disabled:cursor-not-allowed disabled:opacity-50",
+      "peer group relative -m-2.5 inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-primary outline-none disabled:cursor-not-allowed disabled:opacity-50",
       className,
     )}
     onCheckedChange={(checked) => {
@@ -32,13 +32,15 @@ const Checkbox = React.forwardRef<
     }}
     {...props}
   >
-    <CheckboxPrimitive.Indicator className="grid place-items-center text-current">
-      {props.checked === "indeterminate" ? (
-        <Minus className="h-3 w-3" aria-hidden="true" />
-      ) : (
-        <Check className="h-3 w-3" aria-hidden="true" />
-      )}
-    </CheckboxPrimitive.Indicator>
+    <span className="grid h-4 w-4 place-items-center rounded-[4px] border border-input bg-background shadow-sm transition-colors group-focus-visible:ring-2 group-focus-visible:ring-ring group-focus-visible:ring-offset-2 group-data-[state=checked]:border-primary group-data-[state=checked]:bg-primary group-data-[state=checked]:text-primary-foreground group-data-[state=indeterminate]:border-primary group-data-[state=indeterminate]:bg-primary group-data-[state=indeterminate]:text-primary-foreground">
+      <CheckboxPrimitive.Indicator className="grid place-items-center text-current">
+        {props.checked === "indeterminate" ? (
+          <Minus className="h-3 w-3" aria-hidden="true" />
+        ) : (
+          <Check className="h-3 w-3" aria-hidden="true" />
+        )}
+      </CheckboxPrimitive.Indicator>
+    </span>
   </CheckboxPrimitive.Root>
 ));
 Checkbox.displayName = CheckboxPrimitive.Root.displayName;

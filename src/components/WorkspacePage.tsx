@@ -225,6 +225,65 @@ function ResourcePage({ config, role, section }: { config: Config; role: string;
     return sorted.slice(start, start + pageSize);
   }, [sorted, page, pageSize]);
 
+  const ResourceIcon = config.icon;
+  const primaryColumn = visibleColumns[0];
+  const secondaryColumn = visibleColumns[1];
+
+  function primaryValue(row: JsonRow) {
+    if (config.resource === "sessions") return valueAt(row, "title", language, t);
+    return primaryColumn ? valueAt(row, primaryColumn.key, language, t) : "";
+  }
+
+  function secondaryValue(row: JsonRow) {
+    if (config.resource === "learners") {
+      const email = valueAt(row, "email", language, t);
+      return email === "—" ? "" : email;
+    }
+    if (config.resource === "groups") {
+      const count = rowCount(row, "learners");
+      return count ? t(count === 1 ? "{count} student" : "{count} students", { count }) : t("No students yet");
+    }
+    if (config.resource === "grades") {
+      const count = rowCount(row, "classes");
+      return count ? t("{count} classes", { count }) : t("No classes yet");
+    }
+    if (config.resource === "sessions") return formatDateTime(String(row.startsAt), language, timezone);
+    return secondaryColumn ? valueAt(row, secondaryColumn.key, language, t) : "";
+  }
+
+  function primaryHref(row: JsonRow) {
+    if (config.resource === "sessions") return `/sessions/${String(row.id)}`;
+    if (config.resource === "learners") return `/students/${String(row.id)}`;
+    if (config.resource === "groups") return `/classes/${String(row.id)}`;
+    if (config.resource === "grades") return `/grades/${String(row.id)}`;
+    return null;
+  }
+
+  function badgeFor(row: JsonRow, key: string) {
+    const raw = String(row[key] ?? "");
+    if (!raw) return null;
+    const variant = ["CANCELLED", "ABSENT", "ABSENT_WITH_NOTICE", "ABSENT_WITHOUT_NOTICE"].includes(raw)
+      ? "destructive" as const
+      : ["LATE", "NEEDS_REVIEW"].includes(raw)
+        ? "warning" as const
+        : ["SCHEDULED", "ASSIGNED", "EXCUSED"].includes(raw)
+          ? "info" as const
+          : ["ARCHIVED", "NOT_MARKED", "COMPLETED"].includes(raw)
+            ? "secondary" as const
+            : "default" as const;
+    return <Badge variant={variant}>{valueAt(row, key, language, t)}</Badge>;
+  }
+
+  function rowActions(row: JsonRow) {
+    return <>
+      <Button variant="ghost" size="sm" title={t("View details")} aria-label={t("View details")} onClick={() => setViewing(row)}><Eye size={14} /></Button>
+      {config.resource === "groups" && manager && <Button variant="ghost" size="sm" title={t("Manage roster")} aria-label={t("Manage {name} roster", { name: String(row.name) })} onClick={() => setRosterGroup(row)}><UserPlus size={13} /></Button>}
+      {config.resource === "assignments" && !manager && <Button variant="ghost" size="sm" title={t("Toggle completion")} aria-label={t("Toggle assignment completion")} onClick={() => void markAssignment(row)}><Check size={14} /></Button>}
+      {(manager || ["sessions", "notes", "progress"].includes(config.resource)) && <Button variant="ghost" size="sm" title={t("Edit")} aria-label={t("Edit {item}", { item: t(config.singular) })} onClick={() => { setEditing(row); setCreating(true); }}><Pencil size={13} /></Button>}
+      {manager && <Button variant="ghost" size="sm" title={t("Delete")} aria-label={t("Delete {item}", { item: t(config.singular) })} onClick={() => void remove(row)}><Trash2 size={13} /></Button>}
+    </>;
+  }
+
   async function remove(row: JsonRow) {
     if (!(await confirm({ description: t("Delete this {item}? This can’t be undone.", { item: t(config.singular) }), confirmLabel: t("Delete") }))) return;
     const response = await fetch(`/api/v1/${apiResource(config.resource)}/${row.id}`, { method: "DELETE" });
@@ -274,19 +333,19 @@ function ResourcePage({ config, role, section }: { config: Config; role: string;
   }
 
   return <main className="page-content">
-    <div className="page-heading"><div><div className="eyebrow">{t("Your teaching workspace")}</div><h1>{t(config.title)}</h1></div>{canCreate && <Button aria-label={t("Add {item}", { item: t(config.singular) })} onClick={() => { setEditing(null); setCreating(true); }}><Plus size={15} /> <span className="capitalize">{t(config.singular)}</span></Button>}</div>
+    <div className="page-heading"><div><h1>{t(config.title)}</h1></div>{canCreate && <Button aria-label={t("Add {item}", { item: t(config.singular) })} onClick={() => { setEditing(null); setCreating(true); }}><Plus size={15} /> <span>{t("Add {item}", { item: t(config.singular) })}</span></Button>}</div>
     {error && <div className="auth-error" role="alert" style={{ marginBottom: 14 }}>{t(error)}<Button variant="ghost" size="sm" aria-label={t("Dismiss error")} onClick={() => setError("")}><X size={13} /></Button></div>}
     {section === "schedule" && <div className="workflow-toolbar"><div className="segmented-control" role="group" aria-label={t("Filter sessions")}>{["upcoming", "today", "all"].map((value) => <Button key={value} variant={scheduleFilter === value ? "default" : "ghost"} size="sm" onClick={() => setScheduleFilter(value)}>{t(value === "upcoming" ? "Upcoming" : value === "today" ? "Today" : "All sessions")}</Button>)}</div><span className="field-hint">{timezone}</span></div>}
     <section className="panel">
-      <div className="panel-header">
+      <div className="panel-header resource-toolbar">
         <div><h2 className="panel-title">{filtered.length} {language === "vi" ? t(config.singular) : `${config.singular}${filtered.length === 1 ? "" : config.resource === "groups" ? "es" : "s"}`}</h2></div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="panel-header-actions">
           <div className="relative">
             <Button type="button" variant="outline" size="sm" aria-expanded={showColumnMenu} onClick={() => setShowColumnMenu((open) => !open)}><Columns3 size={14} />{t("Columns")}</Button>
             {showColumnMenu && (
               <div className="absolute right-0 top-full z-20 mt-1 w-48 rounded-lg border border-border bg-card p-2 shadow-lg">
                 {config.columns.map((column) => (
-                  <label key={column.key} className="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-sm hover:bg-accent">
+                  <label key={column.key} className="flex min-h-9 cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-sm hover:bg-accent">
                     <Checkbox checked={!hiddenColumns.includes(column.key)} onCheckedChange={() => toggleColumn(column.key)} />
                     <span>{t(column.label)}</span>
                   </label>
@@ -294,20 +353,20 @@ function ResourcePage({ config, role, section }: { config: Config; role: string;
               </div>
             )}
           </div>
-          {sorted.length > 0 && <Button type="button" variant="outline" size="sm" onClick={exportCsv}><Download size={14} />{t("Export CSV")}</Button>}
+          {sorted.length > 0 && <Button type="button" variant="outline" size="sm" onClick={exportCsv} aria-label={t("Export CSV")}><Download size={14} />{t("Export")}</Button>}
         </div>
       </div>
       <div className="section-toolbar" style={{ padding: "0 16px 14px" }}>
         <label className="search-field"><Search size={14} /><Input aria-label={t(`Search ${config.title.toLowerCase()}…`)} placeholder={t(`Search ${config.title.toLowerCase()}…`)} value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} /></label>
         {config.resource === "assignments" && (
-          <Select aria-label={t("Filter by class")} value={classFilter} onChange={(event) => { setClassFilter(event.target.value); setPage(1); }} className="w-[180px]">
+          <Select aria-label={t("Filter by class")} value={classFilter} onChange={(event) => { setClassFilter(event.target.value); setPage(1); }} className="w-[180px] max-sm:w-full">
             <option value="ALL">{t("All classes")}</option>
             {(lookups.groups ?? []).map((group) => <option key={String(group.id)} value={String(group.id)}>{String(group.name)}</option>)}
             <option value="ONE_TO_ONE">{t("One-to-one")}</option>
           </Select>
         )}
         {statusOptions.length > 0 && (
-          <Select aria-label={t("Filter by status")} value={statusFilter} onChange={(event) => { setStatusFilter(event.target.value); setPage(1); }} className="w-[160px]">
+          <Select aria-label={t("Filter by status")} value={statusFilter} onChange={(event) => { setStatusFilter(event.target.value); setPage(1); }} className="w-[160px] max-sm:w-full">
             <option value="ALL">{t("All statuses")}</option>
             {statusOptions.map((status) => <option key={status} value={status}>{t(status.replaceAll("_", " ").toLowerCase().replace(/\b\w/g, (letter) => letter.toUpperCase()))}</option>)}
           </Select>
@@ -346,12 +405,12 @@ function ResourcePage({ config, role, section }: { config: Config; role: string;
           <div className="empty-icon"><config.icon size={19} /></div>
           <div className="empty-title">{search || statusFilter !== "ALL" || rows.length ? t("No matching records") : t(`No ${config.title.toLowerCase()} yet`)}</div>
           {(search || statusFilter !== "ALL" || rows.length > 0) && <div className="empty-copy">{t("Try another search or filter.")}</div>}
-          {!(search || statusFilter !== "ALL" || rows.length > 0) && canCreate && <Button onClick={() => { setEditing(null); setCreating(true); }}><Plus size={14} /> <span className="capitalize">{t(config.singular)}</span></Button>}
+          {!(search || statusFilter !== "ALL" || rows.length > 0) && canCreate && <Button onClick={() => { setEditing(null); setCreating(true); }}><Plus size={14} /> <span>{t("Add {item}", { item: t(config.singular) })}</span></Button>}
           {(search || statusFilter !== "ALL" || rows.length > 0) && <Button variant="ghost" onClick={() => { setSearch(""); setStatusFilter("ALL"); setClassFilter("ALL"); setScheduleFilter("all"); }}>{t("Clear filters")}</Button>}
         </div>
       ) : (
         <>
-          <div className="table-wrap"><Table>
+          <div className="table-wrap resource-table-wrap"><Table>
             <TableHeader>
               <tr>
                 {manager && <TableHead className="w-10"><Checkbox aria-label={t("Select all rows")} checked={paginated.length > 0 && paginated.every((row) => selectedIds.includes(String(row.id)))} onCheckedChange={(checked) => setSelectedIds(checked ? paginated.map((row) => String(row.id)) : [])} /></TableHead>}
@@ -389,18 +448,33 @@ function ResourcePage({ config, role, section }: { config: Config; role: string;
                 ) : (index === 0 || (config.resource === "progress" && column.key === "subject")) ? (
                   <button type="button" className="text-link text-left font-medium" onClick={() => setViewing(row)}>{valueAt(row, column.key, language, t)}</button>
                 ) : column.key === "status" || column.key === "attendance" ? (
-                  <Badge variant={["CANCELLED", "ABSENT", "NEEDS_REVIEW"].includes(String(row[column.key])) ? "destructive" : row[column.key] === "ARCHIVED" ? "secondary" : "default"}>{valueAt(row, column.key, language, t)}</Badge>
+                  badgeFor(row, column.key)
                 ) : <span>{valueAt(row, column.key, language, t)}</span>}
               </TableCell>)}
-              <TableCell><div style={{ display: "flex", justifyContent: "flex-end", gap: 3 }}>
-                <Button variant="ghost" size="sm" title={t("View details")} aria-label={t("View details")} onClick={() => setViewing(row)}><Eye size={14} /></Button>
-                {config.resource === "groups" && manager && <Button variant="ghost" size="sm" title={t("Manage roster")} aria-label={t("Manage {name} roster", { name: String(row.name) })} onClick={() => setRosterGroup(row)}><UserPlus size={13} /></Button>}
-                {config.resource === "assignments" && !manager && <Button variant="ghost" size="sm" title={t("Toggle completion")} aria-label={t("Toggle assignment completion")} onClick={() => void markAssignment(row)}><Check size={14} /></Button>}
-                {(manager || ["sessions", "notes", "progress"].includes(config.resource)) && <Button variant="ghost" size="sm" title={t("Edit")} aria-label={t("Edit {item}", { item: t(config.singular) })} onClick={() => { setEditing(row); setCreating(true); }}><Pencil size={13} /></Button>}
-                {manager && <Button variant="ghost" size="sm" title={t("Delete")} aria-label={t("Delete {item}", { item: t(config.singular) })} onClick={() => void remove(row)}><Trash2 size={13} /></Button>}
-              </div></TableCell>
+              <TableCell><div style={{ display: "flex", justifyContent: "flex-end", gap: 3 }}>{rowActions(row)}</div></TableCell>
             </TableRow>)}</TableBody>
           </Table></div>
+          <div className="mobile-records">
+            {paginated.map((row) => {
+              const primary = primaryValue(row);
+              const secondary = secondaryValue(row);
+              const href = primaryHref(row);
+              const isPerson = config.resource === "learners" || config.resource === "groups" || config.resource === "grades";
+              const badgeKey = ["attendance", "status"].find((key) => visibleColumns.some((column) => column.key === key) && row[key]);
+              return <article className="mobile-record" key={String(row.id)}>
+                <div className="mobile-record-head">
+                  {manager && <Checkbox aria-label={t("Select row")} checked={selectedIds.includes(String(row.id))} onCheckedChange={(checked) => setSelectedIds((current) => checked ? [...current, String(row.id)] : current.filter((id) => id !== String(row.id)))} />}
+                  {isPerson ? <div className="person-avatar">{initials(primary)}</div> : <div className="record-icon" aria-hidden="true"><ResourceIcon size={16} /></div>}
+                  <div className="mobile-record-copy">
+                    {href ? <Link className="mobile-record-title" href={href}>{primary}</Link> : <button type="button" className="mobile-record-title" onClick={() => setViewing(row)}>{primary}</button>}
+                    {secondary && <span className="mobile-record-sub">{secondary}</span>}
+                  </div>
+                  {badgeKey ? badgeFor(row, badgeKey) : null}
+                </div>
+                <div className="mobile-record-actions">{rowActions(row)}</div>
+              </article>;
+            })}
+          </div>
           {sorted.length > 0 && (
             <div className="pagination-controls" style={{ padding: "0 16px 16px", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
               <div className="pagination-info">{t("{start}-{end} of {total} {item}", { start: (page - 1) * pageSize + 1, end: Math.min(page * pageSize, sorted.length), total: sorted.length, item: language === "vi" ? t(config.singular) : `${t(config.singular)}${sorted.length === 1 ? "" : config.resource === "groups" ? "es" : "s"}` })}</div>
@@ -455,7 +529,7 @@ function RecordDetails({ config, row, lookups, onClose, onEdit }: { config: Conf
     }
     return valueAt(row, field.name, language, t);
   }
-  return <DialogShell labelledBy="record-details-heading" description={t("Details for {item}.", { item: t(config.singular) })} onClose={onClose}><header className="modal-head"><h2 id="record-details-heading">{t("View details")} · {t(config.singular)}</h2><Button variant="ghost" size="sm" onClick={onClose} aria-label={t("Close")}><X size={17} /></Button></header><div className="modal-body"><dl className="form-grid">{config.fields.map((field) => <div className={`field ${field.full ? "full" : ""}`} key={field.name}><dt>{t(field.label)}</dt><dd style={{ margin: 0, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{detail(field)}</dd></div>)}</dl>{onEdit && <div className="modal-actions"><Button type="button" variant="outline" size="sm" onClick={onEdit}><Pencil size={13} />{t("Edit")}</Button></div>}</div></DialogShell>;
+  return <DialogShell labelledBy="record-details-heading" onClose={onClose}><header className="modal-head"><h2 id="record-details-heading">{t("View details")} · {t(config.singular)}</h2><Button variant="ghost" size="sm" onClick={onClose} aria-label={t("Close")}><X size={17} /></Button></header><div className="modal-body"><dl className="form-grid">{config.fields.map((field) => <div className={`field ${field.full ? "full" : ""}`} key={field.name}><dt>{t(field.label)}</dt><dd style={{ margin: 0, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{detail(field)}</dd></div>)}</dl>{onEdit && <div className="modal-actions"><Button type="button" variant="outline" size="sm" onClick={onEdit}><Pencil size={13} />{t("Edit")}</Button></div>}</div></DialogShell>;
 }
 
 function RecordModal({ config, row, lookups, onClose, onSaved }: { config: Config; row: JsonRow | null; lookups: Record<string, JsonRow[]>; onClose: () => void; onSaved: () => void }) {
@@ -503,7 +577,7 @@ function RecordModal({ config, row, lookups, onClose, onSaved }: { config: Confi
     if (field.name === "teacherId") return (lookups.team ?? []).map((item) => ({ value: String(item.id), label: String(item.name) }));
     return field.options ?? [];
   }
-  return <DialogShell labelledBy="record-heading" description={t("Details are saved to your center workspace.")} onClose={onClose}><header className="modal-head"><div><h2 id="record-heading">{t(row ? "Update" : "Add")} {t(config.singular)}</h2></div><Button variant="ghost" size="sm" onClick={onClose} aria-label={t("Close")}><X size={17} /></Button></header><form onSubmit={submit} className="modal-body">{hasTarget && <fieldset className="target-choice"><legend>{t("Who is this for?")}</legend><div className="segmented-control">{(config.resource === "assignments" ? ["groupId", "learnerId"] : ["learnerId", "groupId"]).map((value) => <Button key={value} type="button" variant={targetType === value ? "default" : "ghost"} size="sm" onClick={() => setTargetType(value)}>{t(value === "learnerId" ? "One student" : "Whole class")}</Button>)}</div></fieldset>}{config.resource === "sessions" && <p className="field-hint">{t("Times shown in Vietnam time (UTC+7)")}</p>}<div className="form-grid">{visibleFields.map((field) => <div className={`field ${field.full ? "full" : ""}`} key={field.name}><Label htmlFor={field.name}>{t(field.label)}{field.required || (hasTarget && field.name === targetType) ? " *" : ""}</Label>{field.kind === "textarea" ? <Textarea id={field.name} value={String(form[field.name] ?? "")} onChange={(event) => setForm({ ...form, [field.name]: event.target.value })} required={field.required || (hasTarget && field.name === targetType)} /> : field.kind === "select" ? <Select id={field.name} value={String(form[field.name] ?? "")} onChange={(event) => setForm({ ...form, [field.name]: event.target.value })} required={field.required || (hasTarget && field.name === targetType)}><option value="">{t("Choose {item}…", { item: t(field.label.toLowerCase()) })}</option>{options(field).map((option) => <option key={option.value} value={option.value}>{t(option.label)}</option>)}</Select> : <Input id={field.name} type={field.kind ?? "text"} step={field.kind === "number" ? "any" : undefined} value={String(form[field.name] ?? "")} onChange={(event) => setForm({ ...form, [field.name]: event.target.value })} required={field.required || (hasTarget && field.name === targetType)} />}{field.kind === "select" && !field.options && options(field).length === 0 && <p className="field-hint">{t("No options available yet.")} <Link href={field.name === "gradeId" ? "/grades" : field.name === "groupId" ? "/classes" : field.name === "learnerId" ? "/students" : "/team"}>{t(field.name === "gradeId" ? "Set up grades" : field.name === "groupId" ? "Set up classes" : field.name === "learnerId" ? "Check students" : "Check team")}</Link></p>}</div>)}</div>{error && <p className="form-error" role="alert" style={{ marginTop: 12 }}>{t(error)}</p>}<div className="modal-actions"><Button type="button" variant="ghost" size="sm" onClick={onClose}>{t("Cancel")}</Button><Button disabled={busy}>{busy ? t("Saving…") : row ? t("Save changes") : t("Add")}</Button></div></form></DialogShell>;
+  return <DialogShell labelledBy="record-heading" onClose={onClose}><header className="modal-head"><div><h2 id="record-heading">{t(row ? "Update" : "Add")} {t(config.singular)}</h2></div><Button variant="ghost" size="sm" onClick={onClose} aria-label={t("Close")}><X size={17} /></Button></header><form onSubmit={submit} className="modal-body">{hasTarget && <fieldset className="target-choice"><legend>{t("Who is this for?")}</legend><div className="segmented-control">{(config.resource === "assignments" ? ["groupId", "learnerId"] : ["learnerId", "groupId"]).map((value) => <Button key={value} type="button" variant={targetType === value ? "default" : "ghost"} size="sm" onClick={() => setTargetType(value)}>{t(value === "learnerId" ? "One student" : "Whole class")}</Button>)}</div></fieldset>}{config.resource === "sessions" && <p className="field-hint">{t("Times shown in Vietnam time (UTC+7)")}</p>}<div className="form-grid">{visibleFields.map((field) => <div className={`field ${field.full ? "full" : ""}`} key={field.name}><Label htmlFor={field.name}>{t(field.label)}{field.required || (hasTarget && field.name === targetType) ? " *" : ""}</Label>{field.kind === "textarea" ? <Textarea id={field.name} value={String(form[field.name] ?? "")} onChange={(event) => setForm({ ...form, [field.name]: event.target.value })} required={field.required || (hasTarget && field.name === targetType)} /> : field.kind === "select" ? <Select id={field.name} value={String(form[field.name] ?? "")} onChange={(event) => setForm({ ...form, [field.name]: event.target.value })} required={field.required || (hasTarget && field.name === targetType)}><option value="">{t("Choose {item}…", { item: t(field.label.toLowerCase()) })}</option>{options(field).map((option) => <option key={option.value} value={option.value}>{t(option.label)}</option>)}</Select> : <Input id={field.name} type={field.kind ?? "text"} step={field.kind === "number" ? "any" : undefined} value={String(form[field.name] ?? "")} onChange={(event) => setForm({ ...form, [field.name]: event.target.value })} required={field.required || (hasTarget && field.name === targetType)} />}{field.kind === "select" && !field.options && options(field).length === 0 && <p className="field-hint">{t("No options available yet.")} <Link href={field.name === "gradeId" ? "/grades" : field.name === "groupId" ? "/classes" : field.name === "learnerId" ? "/students" : "/team"}>{t(field.name === "gradeId" ? "Set up grades" : field.name === "groupId" ? "Set up classes" : field.name === "learnerId" ? "Check students" : "Check team")}</Link></p>}</div>)}</div>{error && <p className="form-error" role="alert" style={{ marginTop: 12 }}>{t(error)}</p>}<div className="modal-actions"><Button type="button" variant="ghost" size="sm" onClick={onClose}>{t("Cancel")}</Button><Button disabled={busy}>{busy ? t("Saving…") : row ? t("Save changes") : t("Add")}</Button></div></form></DialogShell>;
 }
 
 function GroupRosterDialog({ group, onClose, onChanged }: { group: JsonRow; onClose: () => void; onChanged: () => void }) {

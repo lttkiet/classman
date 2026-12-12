@@ -16,6 +16,10 @@ export async function getStudentDetail(ctx: WorkspaceContext, learnerId: string)
           tuitionPlan: true,
         },
       },
+      groupLinks: {
+        orderBy: { joinedAt: "asc" },
+        include: { group: { select: { id: true, name: true, subject: true, mainTeacher: { select: { id: true, name: true } } } } },
+      },
       parentContacts: { orderBy: [{ isPrimary: "desc" }, { createdAt: "asc" }] },
       charges: { orderBy: { createdAt: "desc" }, include: { allocations: { include: { payment: { select: { reversedAt: true } } } } } },
       creditEntries: { orderBy: { createdAt: "desc" } },
@@ -26,9 +30,23 @@ export async function getStudentDetail(ctx: WorkspaceContext, learnerId: string)
   if (!learner) throw new WorkspaceError("Student not found.", 404);
   const manager = isManager(ctx.membership.role);
   const activeEnrolments = learner.enrolments.filter((enrolment) => enrolment.status === "ACTIVE");
-  const current = manager || learner.assignedTeacherId === ctx.user.id || activeEnrolments.some(
-    (enrolment) => enrolment.teacherId === ctx.user.id || enrolment.group?.mainTeacher?.id === ctx.user.id,
-  );
+  const current = manager || learner.assignedTeacherId === ctx.user.id
+    || learner.groupLinks.some((link) => link.group.mainTeacher?.id === ctx.user.id)
+    || activeEnrolments.some((enrolment) => enrolment.teacherId === ctx.user.id || enrolment.group?.mainTeacher?.id === ctx.user.id);
+
+  const classMap = new Map<string, { id: string; name: string; subject: string | null; isGroup: boolean }>();
+  for (const enrolment of activeEnrolments) {
+    const id = enrolment.group?.id ?? enrolment.id;
+    classMap.set(id, {
+      id,
+      name: enrolment.group?.name ?? enrolment.subject ?? "One-to-one",
+      subject: enrolment.subject,
+      isGroup: Boolean(enrolment.group),
+    });
+  }
+  for (const link of learner.groupLinks) {
+    classMap.set(link.group.id, { id: link.group.id, name: link.group.name, subject: link.group.subject, isGroup: true });
+  }
 
   const authoredSessions = await db.teachingSession.findMany({
     where: {
@@ -114,7 +132,7 @@ export async function getStudentDetail(ctx: WorkspaceContext, learnerId: string)
     },
     contacts: current ? learner.parentContacts : [],
     enrolments: current ? learner.enrolments : [],
-    classes: learner.enrolments.filter((enrolment) => enrolment.status === "ACTIVE").map((enrolment) => ({ id: enrolment.group?.id ?? enrolment.id, name: enrolment.group?.name ?? enrolment.subject ?? "One-to-one", subject: enrolment.subject })),
+    classes: current ? [...classMap.values()] : [],
     sessions: authoredSessions,
     notes,
     progress,
@@ -207,6 +225,10 @@ export async function getClassDetail(ctx: WorkspaceContext, groupId: string) {
     include: {
       grade: true,
       mainTeacher: { select: { id: true, name: true, email: true } },
+      learners: {
+        orderBy: { joinedAt: "asc" },
+        include: { learner: { select: { id: true, name: true, level: true } } },
+      },
       enrolments: {
         orderBy: [{ status: "asc" }, { createdAt: "desc" }],
         include: { learner: true, teacher: { select: { id: true, name: true } }, tuitionPlan: true },
@@ -253,7 +275,8 @@ export async function getGradeDetail(ctx: WorkspaceContext, gradeId: string) {
         orderBy: [{ status: "asc" }, { name: "asc" }],
         include: {
           mainTeacher: { select: { id: true, name: true, email: true } },
-          enrolments: { where: { status: "ACTIVE" }, select: { id: true } },
+          learners: { select: { learnerId: true } },
+          enrolments: { where: { status: "ACTIVE" }, select: { learnerId: true } },
           schedulePatterns: { where: { active: true }, select: { id: true, weekdays: true, startTime: true, endTime: true } },
         },
       },

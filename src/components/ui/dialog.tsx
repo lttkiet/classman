@@ -87,13 +87,13 @@ function DialogShell({
 }: {
   children: React.ReactNode;
   labelledBy: string;
-  description: string;
+  description?: string;
   onClose: () => void;
 }) {
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
-      <DialogContent aria-labelledby={labelledBy} className="modal accessible-modal p-0 max-sm:left-0 max-sm:top-0 max-sm:h-dvh max-sm:max-h-dvh max-sm:w-full max-sm:translate-x-0 max-sm:translate-y-0 max-sm:rounded-none">
-        <DialogDescription className="sr-only">{description}</DialogDescription>
+      <DialogContent aria-labelledby={labelledBy} className="modal accessible-modal p-0 max-sm:left-0 max-sm:top-0 max-sm:content-start max-sm:h-dvh max-sm:max-h-dvh max-sm:w-full max-sm:translate-x-0 max-sm:translate-y-0 max-sm:rounded-none">
+        {description ? <DialogDescription className="sr-only">{description}</DialogDescription> : null}
         {children}
       </DialogContent>
     </Dialog>
