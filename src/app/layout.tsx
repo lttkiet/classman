@@ -13,7 +13,8 @@ const themeScript = `
 (function () {
   try {
     var stored = localStorage.getItem("teach-portal-theme");
-    var dark = stored === "dark" || (!stored && window.matchMedia("(prefers-color-scheme: dark)").matches);
+    var preference = stored === "light" || stored === "dark" ? stored : "system";
+    var dark = preference === "dark" || (preference === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
     document.documentElement.classList.toggle("dark", dark);
   } catch (error) {}
 })();

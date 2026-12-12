@@ -223,6 +223,12 @@ h1, h2, h3, .brand-name, .stat-value, .schedule-date { font-family: "Aptos Displ
 .today-label { color: #748079; font-size: 11px; }
 .language-select { display: flex; align-items: center; gap: 6px; color: #748079; font-size: 10px; }
 .language-select select { border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; color: var(--ink); background: white; font-size: 10px; }
+.theme-switch { position: relative; }
+.theme-menu { position: absolute; top: calc(100% + 8px); right: 0; z-index: 30; min-width: 150px; padding: 5px; display: flex; flex-direction: column; gap: 2px; border: 1px solid var(--line); border-radius: 12px; background: #fff; box-shadow: 0 18px 38px rgba(24, 48, 34, .14); }
+.theme-menu-item { display: flex; align-items: center; gap: 9px; width: 100%; padding: 8px 9px; border: 0; border-radius: 8px; background: transparent; color: var(--ink); font-size: 12px; font-weight: 600; text-align: left; }
+.theme-menu-item:hover { background: #eef3ee; }
+.theme-menu-item.active { color: var(--green-dark); background: #e3eee5; }
+.theme-menu-check { margin-left: auto; }
 .auth-language, .setup-language { display: flex; justify-content: flex-end; margin-bottom: 12px; }
 .setup-language { margin: -8px 0 16px; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
@@ -303,7 +309,8 @@ h1, h2, h3, .brand-name, .stat-value, .schedule-date { font-family: "Aptos Displ
 .progress-number { text-align: right; color: #89948d; font-size: 9px; }
 .section-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 10px; margin-bottom: 15px; }
 .search-field { min-width: 210px; flex: 1 1 220px; max-width: 320px; height: 37px; padding: 0 11px; display: flex; gap: 8px; align-items: center; border: 1px solid var(--line); border-radius: 10px; background: white; color: #9aa39e; }
-.section-toolbar .filter-chips { width: 100%; }
+.section-toolbar .filter-chips { width: 100%; margin-left: 0; }
+.section-toolbar-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; width: 100%; }
 .field .search-field input { width: 100%; min-width: 0; min-height: 0; padding: 0; border: 0; outline: 0; background: transparent; }
 .search-field input { width: 100%; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--ink); font-size: 11px; }
 .table-wrap { width: 100%; max-width: 100%; overflow-x: auto; }
@@ -314,6 +321,24 @@ h1, h2, h3, .brand-name, .stat-value, .schedule-date { font-family: "Aptos Displ
 .dark .table-wrap tbody td:first-child { background: #151b17; }
 .table-wrap tbody tr:hover td:first-child { background: #f9fbf8; }
 .dark .table-wrap tbody tr:hover td:first-child { background: #181f1a; }
+.resource-table-wrap thead th:first-child,
+.resource-table-wrap tbody td:first-child { width: 40px; min-width: 40px; max-width: 40px; }
+.resource-table-wrap thead th:nth-child(2),
+.resource-table-wrap tbody td:nth-child(2) { position: sticky; left: 40px; z-index: 1; background: #fff; box-shadow: 1px 0 0 var(--line); }
+.resource-table-wrap thead th:nth-child(2) { z-index: 2; background: #fbfcfa; }
+.resource-table-wrap tbody tr:hover td:nth-child(2) { background: #f9fbf8; }
+.dark .resource-table-wrap tbody td:nth-child(2) { background: #151b17; }
+.dark .resource-table-wrap thead th:nth-child(2) { background: #121713; }
+.dark .resource-table-wrap tbody tr:hover td:nth-child(2) { background: #181f1a; }
+.column-menu-row { display: flex; align-items: center; gap: 6px; padding: 1px 4px 1px 6px; border-radius: 6px; }
+.column-menu-row:hover { background: hsl(var(--accent)); }
+.column-menu-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; cursor: pointer; }
+.column-menu-move { display: flex; gap: 1px; }
+.column-menu-move button { display: grid; place-items: center; width: 24px; height: 26px; border: 0; border-radius: 5px; background: transparent; color: var(--ink-muted); }
+.column-menu-move button:hover:not(:disabled) { background: #eef3ee; color: var(--ink); }
+.column-menu-move button:disabled { opacity: .35; cursor: default; }
+.dark .column-menu-row:hover { background: #1b241e; }
+.dark .column-menu-move button:hover:not(:disabled) { background: #232c26; color: var(--ink); }
 .data-table { width: 100%; border-collapse: collapse; }
 .data-table th { padding: 12px 16px; color: #9aa39e; background: #fbfcfa; text-align: left; font-size: 9px; text-transform: uppercase; letter-spacing: .08em; font-weight: 700; border-bottom: 1px solid var(--line); white-space: nowrap; }
 .data-table td { padding: 14px 16px; border-bottom: 1px solid #f0f2ef; color: #58645d; font-size: 10px; vertical-align: middle; }
@@ -1022,6 +1047,11 @@ select,
 .dark .search-field { background: #151b17; border-color: var(--line); color: #93a098; }
 .dark .search-field input { color: var(--ink); }
 .dark .icon-button { background: #151b17; border-color: var(--line); color: var(--ink-muted); }
+.dark .theme-menu { background: #151b17; border-color: var(--line); box-shadow: 0 18px 38px rgba(0, 0, 0, .45); }
+.dark .theme-menu-item { color: #b9c3bc; }
+.dark .theme-menu-item:hover { background: #1b241e; }
+.dark .theme-menu-item.active { color: var(--green-dark); background: #1c2a22; }
+.dark .filter-chip { background: #1d2b33; color: #9bc8e0; }
 .dark .quick-action-arrow, .dark .stat-foot svg { color: var(--ink-muted); opacity: .78; }
 .dark .field input,
 .dark .field select,

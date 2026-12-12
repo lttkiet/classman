@@ -57,6 +57,7 @@ export function ClassPage({ groupId }: { groupId: string }) {
   const [rosterPlanFilter, setRosterPlanFilter] = useState("ALL");
   const [selectedLearnerIds, setSelectedLearnerIds] = useState<string[]>([]);
   const [bulkBusy, setBulkBusy] = useState(false);
+  const [enrolOpen, setEnrolOpen] = useState(false);
   const [editing, setEditing] = useState(false);
   const [editingTuition, setEditingTuition] = useState(false);
   const [savingClass, setSavingClass] = useState(false);
@@ -164,7 +165,7 @@ export function ClassPage({ groupId }: { groupId: string }) {
       }),
     });
     const result = await response.json();
-    if (!response.ok) setError(result.error ?? "Could not enrol this student."); else { (event.target as HTMLFormElement).reset(); setNotice(t("Student enrolled.")); await load(); }
+    if (!response.ok) setError(result.error ?? "Could not enrol this student."); else { (event.target as HTMLFormElement).reset(); setEnrolOpen(false); setNotice(t("Student enrolled.")); await load(); }
   }
 
   async function removeEnrolment(id: string, name: string) {
@@ -302,7 +303,7 @@ export function ClassPage({ groupId }: { groupId: string }) {
     <div className="dashboard-grid" style={{ gridTemplateColumns: "minmax(0,1.2fr) minmax(300px,.8fr)", alignItems: "start" }}>
       <div style={{ display: "flex", flexDirection: "column", gap: 18, minWidth: 0 }}>
         <section className="panel">
-          <div className="panel-header"><div><h2 className="panel-title">{t("Roster")}</h2></div><Badge>{activeCount}</Badge></div>
+          <div className="panel-header"><div><h2 className="panel-title">{t("Roster")}</h2></div><div className="panel-header-actions"><Badge>{activeCount}</Badge><Button type="button" variant="outline" size="sm" aria-expanded={enrolOpen} aria-controls="roster-enrol-form" onClick={() => setEnrolOpen((open) => !open)}><Plus size={13} />{t("Enrol student")}</Button></div></div>
           {roster.length > 0 && (
             <div className="section-toolbar" style={{ padding: "0 16px 12px" }}>
               <label className="search-field"><Search size={14} /><Input aria-label={t("Search roster")} placeholder={t("Search students…")} value={rosterSearch} onChange={(event) => setRosterSearch(event.target.value)} /></label>
@@ -344,14 +345,14 @@ export function ClassPage({ groupId }: { groupId: string }) {
             </div>
           )}
           <div className="table-wrap"><Table className="data-table compact-table"><thead><tr><th className="w-10"><Checkbox aria-label={t("Select all students")} checked={filteredRoster.length > 0 && filteredRoster.every((entry) => selectedLearnerIds.includes(entry.learner.id))} onCheckedChange={(checked) => setSelectedLearnerIds(checked ? filteredRoster.map((entry) => entry.learner.id) : [])} /></th><th>{t("Student")}</th><th className="hidden md:table-cell">{t("Started")}</th><th className="hidden md:table-cell">{t("Tuition")}</th><th>{t("Status")}</th><th aria-label={t("Actions")} /></tr></thead><tbody>{filteredRoster.map((enrolment) => <tr key={enrolment.id}><td><Checkbox aria-label={t("Select student")} checked={selectedLearnerIds.includes(enrolment.learner.id)} onCheckedChange={(checked) => setSelectedLearnerIds((current) => checked ? [...current, enrolment.learner.id] : current.filter((id) => id !== enrolment.learner.id))} /></td><td><Link href={`/students/${enrolment.learner.id}`} className="person-name text-link">{enrolment.learner.name}</Link></td><td className="hidden md:table-cell">{date(enrolment.startDate)}</td><td className="hidden md:table-cell">{enrolment.tuitionPlan ? `${t(enrolment.tuitionPlan.type === "PACKAGE" ? "Package" : "Fixed period")} · ${enrolment.tuitionPlan.credits ?? ""}` : t("Not set")}</td><td><Badge variant={enrolment.status === "ACTIVE" ? "default" : "secondary"}>{t(enrolment.status.toLowerCase())}</Badge></td><td>{enrolment.status === "ACTIVE" && ("groupOnly" in enrolment ? <Button variant="ghost" size="sm" onClick={() => void removeGroupStudent(enrolment.learner.id, enrolment.learner.name)} aria-label={t("Remove student")}><Trash2 size={13} /></Button> : <Button variant="ghost" size="sm" onClick={() => void removeEnrolment(enrolment.id, enrolment.learner.name)} aria-label={t("End enrolment")}><Trash2 size={13} /></Button>)}</td></tr>)}{!filteredRoster.length && <tr><td colSpan={6}><p className="empty-copy" style={{ margin: 0, padding: "16px 0" }}>{hasRosterFilters ? t("No matching students") : t("No students yet")}</p></td></tr>}</tbody></Table></div>
-          <form className="inline-form roster-form" onSubmit={(event) => void enrol(event)}>
+          {enrolOpen && <form id="roster-enrol-form" className="inline-form roster-form" onSubmit={(event) => void enrol(event)}>
             <div className="field"><Label htmlFor="learnerId">{t("Student")}</Label><Select id="learnerId" name="learnerId" required><option value="">{t("Select student")}</option>{learners.filter((learner) => !roster.some((entry) => entry.learner.id === learner.id && entry.status === "ACTIVE")).map((learner) => <option key={learner.id} value={learner.id}>{learner.name}</option>)}</Select></div>
             <div className="field"><Label htmlFor="startDate">{t("Start")}</Label><Input id="startDate" name="startDate" type="date" /></div>
             <div className="field"><Label htmlFor="tuitionType">{t("Plan")}</Label><Select id="tuitionType" name="tuitionType"><option value="">{t("No plan")}</option><option value="FIXED_PERIOD">{t("Fixed period")}</option><option value="PACKAGE">{t("Prepaid package")}</option></Select></div>
             <div className="field"><Label htmlFor="amount">{t("Amount")}</Label><Input id="amount" name="amount" type="number" min="0" /></div>
             <div className="field"><Label htmlFor="credits">{t("Credits")}</Label><Input id="credits" name="credits" type="number" min="0" /></div>
             <Button type="submit"><Plus size={13} />{t("Enrol")}</Button>
-          </form>
+          </form>}
         </section>
 
         <section className="panel">

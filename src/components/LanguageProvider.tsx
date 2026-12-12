@@ -38,5 +38,5 @@ export function useLanguage() {
 export function LanguageSelect() {
   const { language, setLanguage, t } = useLanguage();
   const router = useRouter();
-  return <label className="language-select"><span>{t("Language")}</span><Select aria-label={t("Language")} value={language} onValueChange={(value) => { setLanguage(value as Language); router.refresh(); }}><option value="en">English</option><option value="vi">Tiếng Việt</option></Select></label>;
+  return <label className="language-select"><Select aria-label={t("Language")} value={language} onValueChange={(value) => { setLanguage(value as Language); router.refresh(); }}><option value="en">English</option><option value="vi">Tiếng Việt</option></Select></label>;
 }

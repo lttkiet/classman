@@ -2,7 +2,7 @@
 
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Archive, ArchiveRestore, BookOpen, CalendarDays, Check, ChevronLeft, ChevronRight, ClipboardList, Columns3, Download, GraduationCap, MessageSquare, Plus, Search, Eye, Send, UsersRound, X, Trash2, Pencil, UserPlus } from "lucide-react";
+import { Archive, ArchiveRestore, BookOpen, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, ClipboardList, Columns3, Download, GraduationCap, MessageSquare, Plus, Search, SlidersHorizontal, Eye, Send, UsersRound, X, Trash2, Pencil, UserPlus } from "lucide-react";
 import { useLanguage } from "@/components/LanguageProvider";
 import { useWorkspaceFormat } from "@/components/WorkspaceFormatProvider";
 import { formatDateTime, formatLocalDateTimeInput, formatMediumDate } from "@/lib/format";
@@ -109,7 +109,9 @@ function ResourcePage({ config, role, section }: { config: Config; role: string;
   const [bulkTeacherId, setBulkTeacherId] = useState("");
   const [bulkGradeId, setBulkGradeId] = useState("");
   const [hiddenColumns, setHiddenColumns] = useState<string[]>([]);
+  const [columnOrder, setColumnOrder] = useState<string[]>(() => config.columns.map((column) => column.key));
   const [showColumnMenu, setShowColumnMenu] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [editing, setEditing] = useState<JsonRow | null>(null);
   const [viewing, setViewing] = useState<JsonRow | null>(null);
   const [rosterGroup, setRosterGroup] = useState<JsonRow | null>(null);
@@ -233,18 +235,48 @@ function ResourcePage({ config, role, section }: { config: Config; role: string;
       const saved = window.localStorage.getItem(`classman-cols-${config.resource}`);
       if (saved) window.requestAnimationFrame(() => setHiddenColumns(JSON.parse(saved) as string[]));
     } catch { /* ignore */ }
-  }, [config.resource]);
+    try {
+      const savedOrder = window.localStorage.getItem(`classman-col-order-${config.resource}`);
+      if (!savedOrder) return;
+      const parsed: unknown = JSON.parse(savedOrder);
+      if (!Array.isArray(parsed)) return;
+      const known = config.columns.map((column) => column.key);
+      const ordered = parsed.filter((key): key is string => typeof key === "string" && known.includes(key));
+      const next = [...ordered, ...known.filter((key) => !ordered.includes(key))];
+      window.requestAnimationFrame(() => setColumnOrder(next));
+    } catch { /* ignore */ }
+  }, [config.resource, config.columns]);
+
+  const orderedColumns = useMemo(
+    () => columnOrder.map((key) => config.columns.find((column) => column.key === key)).filter((column): column is Config["columns"][number] => Boolean(column)),
+    [columnOrder, config.columns],
+  );
 
   const visibleColumns = useMemo(
-    () => config.columns.filter((column) => !hiddenColumns.includes(column.key)),
-    [config.columns, hiddenColumns],
+    () => orderedColumns.filter((column) => !hiddenColumns.includes(column.key)),
+    [orderedColumns, hiddenColumns],
   );
+
+  const redundantSubColumn = config.resource === "grades" ? "classes.length" : config.resource === "groups" ? "learners.length" : null;
+  const showSubline = !redundantSubColumn || !visibleColumns.some((column) => column.key === redundantSubColumn);
 
   function toggleColumn(key: string) {
     setHiddenColumns((current) => {
       const next = current.includes(key) ? current.filter((item) => item !== key) : [...current, key];
       if (next.length >= config.columns.length) return current;
       try { window.localStorage.setItem(`classman-cols-${config.resource}`, JSON.stringify(next)); } catch { /* ignore */ }
+      return next;
+    });
+  }
+
+  function moveColumn(key: string, direction: -1 | 1) {
+    setColumnOrder((current) => {
+      const index = current.indexOf(key);
+      const target = index + direction;
+      if (index < 0 || target < 0 || target >= current.length) return current;
+      const next = [...current];
+      [next[index], next[target]] = [next[target], next[index]];
+      try { window.localStorage.setItem(`classman-col-order-${config.resource}`, JSON.stringify(next)); } catch { /* ignore */ }
       return next;
     });
   }
@@ -468,6 +500,18 @@ function ResourcePage({ config, role, section }: { config: Config; role: string;
     || (section === "schedule" && scheduleFilter !== "upcoming"),
   );
 
+  const secondaryFilterCount = [
+    ["learners", "assignments", "lessons", "sessions"].includes(config.resource) && classFilter !== "ALL",
+    ["groups", "lessons"].includes(config.resource) && gradeFilter !== "ALL",
+    ["learners", "groups", "sessions"].includes(config.resource) && teacherFilter !== "ALL",
+    ["learners", "groups", "lessons"].includes(config.resource) && levelFilter !== "ALL",
+    ["grades", "groups"].includes(config.resource) && sizeFilter !== "ALL",
+    config.resource === "assignments" && dueFilter !== "ALL",
+    config.resource === "sessions" && attendanceFilter !== "ALL",
+    ["notes", "progress"].includes(config.resource) && studentFilter !== "ALL",
+    ["notes", "progress"].includes(config.resource) && visibilityFilter !== "ALL",
+  ].filter(Boolean).length;
+
   function clearFilters(includeScheduleAll = false) {
     setSearch("");
     setStatusFilter("ALL");
@@ -616,11 +660,15 @@ function ResourcePage({ config, role, section }: { config: Config; role: string;
             <Button type="button" variant="outline" size="sm" aria-expanded={showColumnMenu} onClick={() => setShowColumnMenu((open) => !open)}><Columns3 size={14} />{t("Columns")}</Button>
             {showColumnMenu && (
               <div className="absolute right-0 top-full z-20 mt-1 w-48 rounded-lg border border-border bg-card p-2 shadow-lg">
-                {config.columns.map((column) => (
-                  <label key={column.key} className="flex min-h-9 cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-sm hover:bg-accent">
-                    <Checkbox checked={!hiddenColumns.includes(column.key)} onCheckedChange={() => toggleColumn(column.key)} />
-                    <span>{t(column.label)}</span>
-                  </label>
+                {orderedColumns.map((column, index) => (
+                  <div key={column.key} className="column-menu-row">
+                    <Checkbox id={`column-${config.resource}-${column.key}`} checked={!hiddenColumns.includes(column.key)} onCheckedChange={() => toggleColumn(column.key)} />
+                    <label htmlFor={`column-${config.resource}-${column.key}`} className="column-menu-label">{t(column.label)}</label>
+                    <div className="column-menu-move">
+                      <button type="button" disabled={index === 0} onClick={() => moveColumn(column.key, -1)} aria-label={t("Move {column} up", { column: t(column.label) })}><ChevronUp size={12} /></button>
+                      <button type="button" disabled={index === orderedColumns.length - 1} onClick={() => moveColumn(column.key, 1)} aria-label={t("Move {column} down", { column: t(column.label) })}><ChevronDown size={12} /></button>
+                    </div>
+                  </div>
                 ))}
               </div>
             )}
@@ -630,84 +678,92 @@ function ResourcePage({ config, role, section }: { config: Config; role: string;
       </div>
       <div className="section-toolbar" style={{ padding: "0 16px 14px" }}>
         <label className="search-field"><Search size={14} /><Input aria-label={t(`Search ${config.title.toLowerCase()}…`)} placeholder={t(`Search ${config.title.toLowerCase()}…`)} value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} /></label>
-        {(config.resource === "learners" || config.resource === "assignments" || config.resource === "lessons" || config.resource === "sessions") && (
-          <Select aria-label={t("Filter by class")} value={classFilter} onChange={(event) => { setClassFilter(event.target.value); setPage(1); }} className="w-[170px] max-sm:w-full">
-            <option value="ALL">{t("All classes")}</option>
-            {classOptions.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}
-            {(config.resource === "assignments" || config.resource === "sessions") && <option value="ONE_TO_ONE">{t("One-to-one")}</option>}
-            {(config.resource === "learners" || config.resource === "lessons") && <option value="NO_CLASS">{t("No class")}</option>}
-          </Select>
-        )}
-        {(config.resource === "groups" || config.resource === "lessons") && (
-          <Select aria-label={t("Filter by grade")} value={gradeFilter} onChange={(event) => { setGradeFilter(event.target.value); setPage(1); }} className="w-[160px] max-sm:w-full">
-            <option value="ALL">{t("All grades")}</option>
-            {gradeOptions.map((grade) => <option key={grade.id} value={grade.id}>{grade.name}</option>)}
-            <option value="NO_GRADE">{t("No grade")}</option>
-          </Select>
-        )}
-        {["learners", "groups", "sessions"].includes(config.resource) && (
-          <Select aria-label={t("Filter by teacher")} value={teacherFilter} onChange={(event) => { setTeacherFilter(event.target.value); setPage(1); }} className="w-[170px] max-sm:w-full">
-            <option value="ALL">{t("All teachers")}</option>
-            {teacherOptions.map((teacher) => <option key={teacher.id} value={teacher.id}>{teacher.name}</option>)}
-            {config.resource !== "sessions" && <option value="UNASSIGNED">{t("Unassigned")}</option>}
-          </Select>
-        )}
-        {["learners", "groups", "lessons"].includes(config.resource) && (
-          <Select aria-label={t("Filter by level")} value={levelFilter} onChange={(event) => { setLevelFilter(event.target.value); setPage(1); }} className="w-[160px] max-sm:w-full">
-            <option value="ALL">{t("All levels")}</option>
-            {levelOptions.map((level) => <option key={level} value={level}>{level}</option>)}
-            <option value="NO_LEVEL">{t("No level")}</option>
-          </Select>
-        )}
-        {config.resource === "grades" && (
-          <Select aria-label={t("Filter by classes")} value={sizeFilter} onChange={(event) => { setSizeFilter(event.target.value); setPage(1); }} className="w-[160px] max-sm:w-full">
-            <option value="ALL">{t("All sizes")}</option>
-            <option value="HAS_CLASSES">{t("Has classes")}</option>
-            <option value="NO_CLASSES">{t("No classes")}</option>
-          </Select>
-        )}
-        {config.resource === "groups" && (
-          <Select aria-label={t("Filter by roster")} value={sizeFilter} onChange={(event) => { setSizeFilter(event.target.value); setPage(1); }} className="w-[160px] max-sm:w-full">
-            <option value="ALL">{t("All rosters")}</option>
-            <option value="HAS_STUDENTS">{t("Has students")}</option>
-            <option value="NO_STUDENTS">{t("No students")}</option>
-          </Select>
-        )}
-        {config.resource === "assignments" && (
-          <Select aria-label={t("Filter by due date")} value={dueFilter} onChange={(event) => { setDueFilter(event.target.value); setPage(1); }} className="w-[160px] max-sm:w-full">
-            <option value="ALL">{t("All due dates")}</option>
-            <option value="OVERDUE">{t("Overdue")}</option>
-            <option value="TODAY">{t("Due today")}</option>
-            <option value="UPCOMING">{t("Upcoming")}</option>
-            <option value="NONE">{t("No due date")}</option>
-          </Select>
-        )}
-        {config.resource === "sessions" && (
-          <Select aria-label={t("Filter by attendance")} value={attendanceFilter} onChange={(event) => { setAttendanceFilter(event.target.value); setPage(1); }} className="w-[165px] max-sm:w-full">
-            <option value="ALL">{t("All attendance")}</option>
-            {["NOT_MARKED", "PRESENT", "LATE", "ABSENT", "EXCUSED"].map((value) => (
-              <option key={value} value={value}>{t(value.replaceAll("_", " ").toLowerCase().replace(/\b\w/g, (letter) => letter.toUpperCase()))}</option>
-            ))}
-          </Select>
-        )}
-        {(config.resource === "notes" || config.resource === "progress") && (
-          <>
-            <Select aria-label={t("Filter by student")} value={studentFilter} onChange={(event) => { setStudentFilter(event.target.value); setPage(1); }} className="w-[170px] max-sm:w-full">
-              <option value="ALL">{t("All students")}</option>
-              {studentOptions.map((student) => <option key={student.id} value={student.id}>{student.name}</option>)}
-            </Select>
-            <Select aria-label={t("Filter by visibility")} value={visibilityFilter} onChange={(event) => { setVisibilityFilter(event.target.value); setPage(1); }} className="w-[160px] max-sm:w-full">
-              <option value="ALL">{t("All visibility")}</option>
-              <option value="SHARED">{t("Shared")}</option>
-              <option value="PRIVATE">{t("Private")}</option>
-            </Select>
-          </>
-        )}
         {statusOptions.length > 0 && (
           <Select aria-label={t("Filter by status")} value={statusFilter} onChange={(event) => { setStatusFilter(event.target.value); setPage(1); }} className="w-[155px] max-sm:w-full">
             <option value="ALL">{t("All statuses")}</option>
             {statusOptions.map((status) => <option key={status} value={status}>{t(status.replaceAll("_", " ").toLowerCase().replace(/\b\w/g, (letter) => letter.toUpperCase()))}</option>)}
           </Select>
+        )}
+        <Button type="button" variant="outline" size="sm" className="filter-toggle" aria-expanded={filtersOpen} aria-controls="resource-filters" onClick={() => setFiltersOpen((open) => !open)}>
+          <SlidersHorizontal size={14} />{t("Filters")}
+          {secondaryFilterCount > 0 && <Badge>{secondaryFilterCount}</Badge>}
+        </Button>
+        {filtersOpen && (
+          <div id="resource-filters" className="section-toolbar-filters">
+            {(config.resource === "learners" || config.resource === "assignments" || config.resource === "lessons" || config.resource === "sessions") && (
+              <Select aria-label={t("Filter by class")} value={classFilter} onChange={(event) => { setClassFilter(event.target.value); setPage(1); }} className="w-[170px] max-sm:w-full">
+                <option value="ALL">{t("All classes")}</option>
+                {classOptions.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}
+                {(config.resource === "assignments" || config.resource === "sessions") && <option value="ONE_TO_ONE">{t("One-to-one")}</option>}
+                {(config.resource === "learners" || config.resource === "lessons") && <option value="NO_CLASS">{t("No class")}</option>}
+              </Select>
+            )}
+            {(config.resource === "groups" || config.resource === "lessons") && (
+              <Select aria-label={t("Filter by grade")} value={gradeFilter} onChange={(event) => { setGradeFilter(event.target.value); setPage(1); }} className="w-[160px] max-sm:w-full">
+                <option value="ALL">{t("All grades")}</option>
+                {gradeOptions.map((grade) => <option key={grade.id} value={grade.id}>{grade.name}</option>)}
+                <option value="NO_GRADE">{t("No grade")}</option>
+              </Select>
+            )}
+            {["learners", "groups", "sessions"].includes(config.resource) && (
+              <Select aria-label={t("Filter by teacher")} value={teacherFilter} onChange={(event) => { setTeacherFilter(event.target.value); setPage(1); }} className="w-[170px] max-sm:w-full">
+                <option value="ALL">{t("All teachers")}</option>
+                {teacherOptions.map((teacher) => <option key={teacher.id} value={teacher.id}>{teacher.name}</option>)}
+                {config.resource !== "sessions" && <option value="UNASSIGNED">{t("Unassigned")}</option>}
+              </Select>
+            )}
+            {["learners", "groups", "lessons"].includes(config.resource) && (
+              <Select aria-label={t("Filter by level")} value={levelFilter} onChange={(event) => { setLevelFilter(event.target.value); setPage(1); }} className="w-[160px] max-sm:w-full">
+                <option value="ALL">{t("All levels")}</option>
+                {levelOptions.map((level) => <option key={level} value={level}>{level}</option>)}
+                <option value="NO_LEVEL">{t("No level")}</option>
+              </Select>
+            )}
+            {config.resource === "grades" && (
+              <Select aria-label={t("Filter by classes")} value={sizeFilter} onChange={(event) => { setSizeFilter(event.target.value); setPage(1); }} className="w-[160px] max-sm:w-full">
+                <option value="ALL">{t("All sizes")}</option>
+                <option value="HAS_CLASSES">{t("Has classes")}</option>
+                <option value="NO_CLASSES">{t("No classes")}</option>
+              </Select>
+            )}
+            {config.resource === "groups" && (
+              <Select aria-label={t("Filter by roster")} value={sizeFilter} onChange={(event) => { setSizeFilter(event.target.value); setPage(1); }} className="w-[160px] max-sm:w-full">
+                <option value="ALL">{t("All rosters")}</option>
+                <option value="HAS_STUDENTS">{t("Has students")}</option>
+                <option value="NO_STUDENTS">{t("No students")}</option>
+              </Select>
+            )}
+            {config.resource === "assignments" && (
+              <Select aria-label={t("Filter by due date")} value={dueFilter} onChange={(event) => { setDueFilter(event.target.value); setPage(1); }} className="w-[160px] max-sm:w-full">
+                <option value="ALL">{t("All due dates")}</option>
+                <option value="OVERDUE">{t("Overdue")}</option>
+                <option value="TODAY">{t("Due today")}</option>
+                <option value="UPCOMING">{t("Upcoming")}</option>
+                <option value="NONE">{t("No due date")}</option>
+              </Select>
+            )}
+            {config.resource === "sessions" && (
+              <Select aria-label={t("Filter by attendance")} value={attendanceFilter} onChange={(event) => { setAttendanceFilter(event.target.value); setPage(1); }} className="w-[165px] max-sm:w-full">
+                <option value="ALL">{t("All attendance")}</option>
+                {["NOT_MARKED", "PRESENT", "LATE", "ABSENT", "EXCUSED"].map((value) => (
+                  <option key={value} value={value}>{t(value.replaceAll("_", " ").toLowerCase().replace(/\b\w/g, (letter) => letter.toUpperCase()))}</option>
+                ))}
+              </Select>
+            )}
+            {(config.resource === "notes" || config.resource === "progress") && (
+              <>
+                <Select aria-label={t("Filter by student")} value={studentFilter} onChange={(event) => { setStudentFilter(event.target.value); setPage(1); }} className="w-[170px] max-sm:w-full">
+                  <option value="ALL">{t("All students")}</option>
+                  {studentOptions.map((student) => <option key={student.id} value={student.id}>{student.name}</option>)}
+                </Select>
+                <Select aria-label={t("Filter by visibility")} value={visibilityFilter} onChange={(event) => { setVisibilityFilter(event.target.value); setPage(1); }} className="w-[160px] max-sm:w-full">
+                  <option value="ALL">{t("All visibility")}</option>
+                  <option value="SHARED">{t("Shared")}</option>
+                  <option value="PRIVATE">{t("Private")}</option>
+                </Select>
+              </>
+            )}
+          </div>
         )}
         {hasActiveFilters && (
           <div className="filter-chips">
@@ -878,7 +934,7 @@ function ResourcePage({ config, role, section }: { config: Config; role: string;
               <TableCell><Checkbox aria-label={t("Select row")} checked={selectedIds.includes(String(row.id))} onCheckedChange={(checked) => setSelectedIds((current) => checked ? [...current, String(row.id)] : current.filter((id) => id !== String(row.id)))} /></TableCell>
               {visibleColumns.map((column, index) => <TableCell key={column.key}>
                 {index === 0 && (config.resource === "learners" || config.resource === "groups" || config.resource === "grades") ? (
-                  <div className="person-cell"><div className="person-avatar">{initials(valueAt(row, column.key, language, t))}</div><div><div className="person-name">{config.resource === "learners" ? <Link className="text-link" href={`/students/${row.id}`}>{valueAt(row, column.key, language, t)}</Link> : config.resource === "groups" ? <Link className="text-link" href={`/classes/${row.id}`}>{valueAt(row, column.key, language, t)}</Link> : <Link className="text-link" href={`/grades/${row.id}`}>{valueAt(row, column.key, language, t)}</Link>}</div><div className="person-sub">{config.resource === "learners" ? valueAt(row, "email", language, t) : config.resource === "grades" ? (rowCount(row, "classes") ? t("{count} classes", { count: rowCount(row, "classes") }) : t("No classes yet")) : rowCount(row, "learners") ? t(rowCount(row, "learners") === 1 ? "{count} student" : "{count} students", { count: rowCount(row, "learners") }) : t("No students yet")}</div></div></div>
+                  <div className="person-cell"><div className="person-avatar">{initials(valueAt(row, column.key, language, t))}</div><div><div className="person-name">{config.resource === "learners" ? <Link className="text-link" href={`/students/${row.id}`}>{valueAt(row, column.key, language, t)}</Link> : config.resource === "groups" ? <Link className="text-link" href={`/classes/${row.id}`}>{valueAt(row, column.key, language, t)}</Link> : <Link className="text-link" href={`/grades/${row.id}`}>{valueAt(row, column.key, language, t)}</Link>}</div>{showSubline && <div className="person-sub">{config.resource === "learners" ? valueAt(row, "email", language, t) : config.resource === "grades" ? (rowCount(row, "classes") ? t("{count} classes", { count: rowCount(row, "classes") }) : t("No classes yet")) : rowCount(row, "learners") ? t(rowCount(row, "learners") === 1 ? "{count} student" : "{count} students", { count: rowCount(row, "learners") }) : t("No students yet")}</div>}</div></div>
                 ) : column.key === "learner.name" && row.group ? (
                   <Link className="text-link" href={`/classes/${String((row.group as JsonRow).id)}`}>{String((row.group as JsonRow).name ?? t("Class"))}</Link>
                 ) : column.key === "learner.name" && row.learner ? (

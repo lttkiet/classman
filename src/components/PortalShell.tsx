@@ -2,12 +2,13 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   ArrowRightLeft,
   BookOpenCheck,
   CalendarDays,
   ChartNoAxesColumnIncreasing,
+  Check,
   ClipboardList,
   CircleUserRound,
   Files,
@@ -16,6 +17,7 @@ import {
   LogOut,
   Menu,
   MessageSquare,
+  Monitor,
   Moon,
   NotebookPen,
   ReceiptText,
@@ -32,7 +34,6 @@ import { formatShortDate } from "@/lib/format";
 import { Button } from "@/components/ui/button";
 import { DialogShell } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { useToast } from "@/components/ui/toast-provider";
 
 const nav = [
   { href: "/dashboard", label: "Today", icon: LayoutDashboard, keywords: "home overview dashboard" },
@@ -55,13 +56,28 @@ const nav = [
 
 type Props = { children: React.ReactNode; userName: string; centerName: string; centerMode?: string; role: string; timezone: string };
 
+type ThemePreference = "light" | "dark" | "system";
 const THEME_EVENT = "classman-theme-change";
+const THEME_KEY = "teach-portal-theme";
+const systemPrefersDark = () => window.matchMedia("(prefers-color-scheme: dark)").matches;
+const readThemePreference = (): ThemePreference => {
+  try {
+    const stored = window.localStorage.getItem(THEME_KEY);
+    if (stored === "light" || stored === "dark") return stored;
+  } catch {
+    // Storage can be unavailable in private browsing; system mode still works for this visit.
+  }
+  return "system";
+};
+const applyThemePreference = (preference: ThemePreference) => {
+  const dark = preference === "dark" || (preference === "system" && systemPrefersDark());
+  document.documentElement.classList.toggle("dark", dark);
+  window.dispatchEvent(new Event(THEME_EVENT));
+};
 const subscribeToTheme = (callback: () => void) => {
   window.addEventListener(THEME_EVENT, callback);
   return () => window.removeEventListener(THEME_EVENT, callback);
 };
-const getThemeSnapshot = (): "light" | "dark" =>
-  document.documentElement.classList.contains("dark") ? "dark" : "light";
 
 export function PortalShell({ children, userName, centerName, centerMode, role, timezone }: Props) {
   const pathname = usePathname();
@@ -70,9 +86,10 @@ export function PortalShell({ children, userName, centerName, centerMode, role, 
   const [jumpOpen, setJumpOpen] = useState(false);
   const [jumpQuery, setJumpQuery] = useState("");
   const [jumpRecords, setJumpRecords] = useState<{ students: { id: string; name: string }[]; classes: { id: string; name: string }[] }>({ students: [], classes: [] });
-  const theme = useSyncExternalStore(subscribeToTheme, getThemeSnapshot, () => "light");
+  const themePreference = useSyncExternalStore(subscribeToTheme, readThemePreference, () => "system" as const);
+  const [themeMenuOpen, setThemeMenuOpen] = useState(false);
+  const themeMenuRef = useRef<HTMLDivElement>(null);
   const { language, t } = useLanguage();
-  const { showToast } = useToast();
   const isManager = role === "OWNER" || role === "MANAGER";
   const isDetailRoute = pathname.startsWith("/students/") || pathname.startsWith("/classes/") || pathname.startsWith("/sessions/") || pathname.startsWith("/grades/");
   const matchedNav =
@@ -109,6 +126,38 @@ export function PortalShell({ children, userName, centerName, centerMode, role, 
     }).catch(() => undefined);
   }, [jumpOpen, jumpRecords.students.length, jumpRecords.classes.length]);
 
+  useEffect(() => {
+    if (themePreference !== "system") return;
+    const query = window.matchMedia("(prefers-color-scheme: dark)");
+    const onChange = () => applyThemePreference("system");
+    query.addEventListener("change", onChange);
+    return () => query.removeEventListener("change", onChange);
+  }, [themePreference]);
+
+  useEffect(() => {
+    if (!themeMenuOpen) return;
+    function onPointerDown(event: MouseEvent) {
+      if (!themeMenuRef.current?.contains(event.target as Node)) setThemeMenuOpen(false);
+    }
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        setThemeMenuOpen(false);
+        themeMenuRef.current?.querySelector<HTMLButtonElement>(".theme-switch-trigger")?.focus();
+      }
+    }
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [themeMenuOpen]);
+
+  useEffect(() => {
+    if (!themeMenuOpen) return;
+    themeMenuRef.current?.querySelector<HTMLButtonElement>('.theme-menu-item[aria-checked="true"]')?.focus();
+  }, [themeMenuOpen]);
+
   const navGroups = [
     { title: "Teaching", paths: ["/dashboard", "/timetable", "/students", "/classes", "/homework"] },
     { title: "Records & updates", paths: ["/notes", "/progress", "/messages", "/fees", "/transfers"] },
@@ -135,16 +184,14 @@ export function PortalShell({ children, userName, centerName, centerMode, role, 
       ? `/classes/${matchingClasses[0].id}`
       : jumpItems[0]?.href;
 
-  function toggleTheme() {
-    const next = theme === "light" ? "dark" : "light";
+  function selectTheme(preference: ThemePreference) {
     try {
-      localStorage.setItem("teach-portal-theme", next);
+      window.localStorage.setItem(THEME_KEY, preference);
     } catch {
-      // Storage can be unavailable in private browsing; the toggle still works for this visit.
+      // Storage can be unavailable in private browsing; the choice still applies for this visit.
     }
-    document.documentElement.classList.toggle("dark", next === "dark");
-    window.dispatchEvent(new Event(THEME_EVENT));
-    showToast(next === "dark" ? t("Dark mode on") : t("Light mode on"), "success", 1800);
+    applyThemePreference(preference);
+    setThemeMenuOpen(false);
   }
   async function signOut() {
     await authClient.signOut();
@@ -160,7 +207,7 @@ export function PortalShell({ children, userName, centerName, centerMode, role, 
       <div className="sidebar-bottom"><div className="profile-row"><Link href="/account" className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg py-0.5 hover:opacity-85" onClick={() => setMenuOpen(false)}><div className="profile-avatar">{userName.split(" ").map((part) => part[0]).join("").slice(0, 2).toUpperCase()}</div><div className="profile-meta"><div className="profile-name">{userName}</div><div className="profile-role">{t(role.toLowerCase())}</div></div></Link><Button variant="ghost" size="sm" className="signout" onClick={signOut} aria-label={t("Sign out")} title={t("Sign out")}><LogOut size={15} /></Button></div></div>
     </aside>
     <div className="main-area" id="workspace-content" tabIndex={-1}>
-      <header className="topbar"><div style={{ display: "flex", alignItems: "center", gap: 12 }}><Button variant="ghost" size="icon" className="mobile-menu-button" onClick={() => setMenuOpen(true)} aria-label={t("Open menu")} aria-expanded={menuOpen} aria-controls="workspace-navigation"><Menu size={16} /></Button><nav className="crumb" aria-label={t("Breadcrumb")}><Link href="/dashboard" className="hover:underline">Classman</Link><span>/</span>{isDetailRoute && matchedNav ? <><strong><Link href={matchedNav.href} className="hover:underline">{page}</Link></strong></> : <strong>{page}</strong>}</nav></div><div className="topbar-right"><Button type="button" variant="outline" size="sm" className="h-9 gap-2 px-3 text-xs text-muted-foreground" onClick={() => { setJumpQuery(""); setJumpOpen(true); }} aria-label={t("Quick jump")} aria-keyshortcuts="Control+K Meta+K"><Search size={13} /><span className="hidden sm:inline">{t("Jump to…")}</span><kbd className="hidden rounded border border-border bg-muted px-1.5 py-0.5 text-[10px] font-medium md:inline">⌘K</kbd></Button><span className="today-label">{formatShortDate(new Date(), language, timezone)}</span><LanguageSelect /><Button variant="ghost" size="sm" className="min-h-9 min-w-9" onClick={toggleTheme} aria-label={theme === "light" ? t("Switch to dark mode") : t("Switch to light mode")}>{theme === "light" ? <Moon size={15} /> : <Sun size={15} />}</Button></div></header>
+      <header className="topbar"><div style={{ display: "flex", alignItems: "center", gap: 12 }}><Button variant="ghost" size="icon" className="mobile-menu-button" onClick={() => setMenuOpen(true)} aria-label={t("Open menu")} aria-expanded={menuOpen} aria-controls="workspace-navigation"><Menu size={16} /></Button><nav className="crumb" aria-label={t("Breadcrumb")}><Link href="/dashboard" className="hover:underline">Classman</Link><span>/</span>{isDetailRoute && matchedNav ? <><strong><Link href={matchedNav.href} className="hover:underline">{page}</Link></strong></> : <strong>{page}</strong>}</nav></div><div className="topbar-right"><Button type="button" variant="outline" size="sm" className="h-9 gap-2 px-3 text-xs text-muted-foreground" onClick={() => { setJumpQuery(""); setJumpOpen(true); }} aria-label={t("Quick jump")} aria-keyshortcuts="Control+K Meta+K"><Search size={13} /><span className="hidden sm:inline">{t("Jump to…")}</span><kbd className="hidden rounded border border-border bg-muted px-1.5 py-0.5 text-[10px] font-medium md:inline">⌘K</kbd></Button><span className="today-label">{formatShortDate(new Date(), language, timezone)}</span><LanguageSelect /><div className="theme-switch" ref={themeMenuRef}><Button variant="ghost" size="sm" className="theme-switch-trigger min-h-9 min-w-9" onClick={() => setThemeMenuOpen((open) => !open)} aria-label={t("Theme")} aria-haspopup="menu" aria-expanded={themeMenuOpen}>{themePreference === "light" ? <Sun size={15} /> : themePreference === "dark" ? <Moon size={15} /> : <Monitor size={15} />}</Button>{themeMenuOpen && <div className="theme-menu" role="menu" aria-label={t("Theme")} onKeyDown={(event) => { if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return; event.preventDefault(); const items = Array.from(themeMenuRef.current?.querySelectorAll<HTMLButtonElement>(".theme-menu-item") ?? []); if (!items.length) return; const current = items.indexOf(document.activeElement as HTMLButtonElement); const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : event.key === "ArrowDown" ? (current < 0 ? 0 : (current + 1) % items.length) : current <= 0 ? items.length - 1 : current - 1; items[next]?.focus(); }}>{([["light", Sun, "Light"], ["dark", Moon, "Dark"], ["system", Monitor, "System"]] as const).map(([value, Icon, label]) => <button key={value} type="button" role="menuitemradio" aria-checked={themePreference === value} tabIndex={themePreference === value ? 0 : -1} className={`theme-menu-item ${themePreference === value ? "active" : ""}`} onClick={() => selectTheme(value)}><Icon size={14} /><span>{t(label)}</span>{themePreference === value && <Check size={14} className="theme-menu-check" />}</button>)}</div>}</div></div></header>
       {children}
       {jumpOpen && <DialogShell labelledBy="quick-jump-heading" description={t("Search pages, students and classes.")} onClose={() => setJumpOpen(false)}>
         <header className="modal-head"><div><h2 id="quick-jump-heading">{t("Quick jump")}</h2></div><Button variant="ghost" size="sm" onClick={() => setJumpOpen(false)} aria-label={t("Close")}><X size={17} /></Button></header>
