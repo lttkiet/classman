@@ -1,14 +1,16 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { FormEvent, useCallback, useEffect, useState } from "react";
-import { ArrowRightLeft, CalendarDays, Check, FileText, Pencil, Plus, ReceiptText, Trash2, X } from "lucide-react";
+import { ArrowRightLeft, CalendarDays, Check, FileText, MessageSquare, Pencil, Plus, ReceiptText, Search, Trash2, X } from "lucide-react";
 import { useLanguage } from "@/components/LanguageProvider";
 import { useWorkspaceFormat } from "@/components/WorkspaceFormatProvider";
 import { useConfirmDialog } from "@/components/ui/confirm-provider";
 import { DialogShell } from "@/components/ui/dialog";
 import { RecurringTuitionDialog } from "@/components/RecurringTuitionDialog";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Table } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
@@ -45,10 +47,16 @@ export function ClassPage({ groupId }: { groupId: string }) {
   const { timezone, currency } = useWorkspaceFormat();
   const date = (value: string) => formatMediumDate(value, language, timezone);
   const { confirm } = useConfirmDialog();
+  const router = useRouter();
   const [data, setData] = useState<ClassDetail | null>(null);
   const [learners, setLearners] = useState<Learner[]>([]);
   const [grades, setGrades] = useState<Grade[]>([]);
   const [teachers, setTeachers] = useState<Teacher[]>([]);
+  const [rosterSearch, setRosterSearch] = useState("");
+  const [rosterStatusFilter, setRosterStatusFilter] = useState("ALL");
+  const [rosterPlanFilter, setRosterPlanFilter] = useState("ALL");
+  const [selectedLearnerIds, setSelectedLearnerIds] = useState<string[]>([]);
+  const [bulkBusy, setBulkBusy] = useState(false);
   const [editing, setEditing] = useState(false);
   const [editingTuition, setEditingTuition] = useState(false);
   const [savingClass, setSavingClass] = useState(false);
@@ -166,6 +174,46 @@ export function ClassPage({ groupId }: { groupId: string }) {
     if (!response.ok) setError(result.error ?? "Could not end this enrolment."); else { setNotice(t("Enrolment ended.")); await load(); }
   }
 
+  async function removeGroupStudent(learnerId: string, name: string) {
+    if (!(await confirm({ description: t("Remove {name} from this class?", { name }), confirmLabel: t("Remove") }))) return;
+    const response = await fetch(`/api/v1/classes/${groupId}/students?learnerId=${encodeURIComponent(learnerId)}`, { method: "DELETE" });
+    const result = response.status === 204 ? {} : await response.json();
+    if (!response.ok) setError(result.error ?? "Could not remove student."); else { setNotice(t("Student removed.")); await load(); }
+  }
+
+  async function bulkRemoveRoster(entries: (ClassDetail["enrolments"][number] & { groupOnly?: boolean })[]) {
+    const targets = entries.filter((entry) => selectedLearnerIds.includes(entry.learner.id) && entry.status === "ACTIVE");
+    if (!targets.length) return;
+    if (!(await confirm({
+      title: t("Remove {count} selected?", { count: targets.length }),
+      description: t("Remove the selected students from this class roster?"),
+      confirmLabel: t("Remove"),
+    }))) return;
+    setBulkBusy(true);
+    setError("");
+    try {
+      const results = await Promise.all(targets.map(async (entry) => {
+        const res = "groupOnly" in entry && entry.groupOnly
+          ? await fetch(`/api/v1/classes/${groupId}/students?learnerId=${encodeURIComponent(entry.learner.id)}`, { method: "DELETE" })
+          : await fetch(`/api/v1/enrolments/${entry.id}`, { method: "DELETE" });
+        if (res.ok) return { id: entry.learner.id, ok: true as const };
+        const json = await res.json().catch(() => ({}));
+        return { id: entry.learner.id, ok: false as const, error: String(json.error ?? "") };
+      }));
+      const failed = results.filter((res) => !res.ok);
+      if (failed.length) {
+        setError(failed[0]?.error || t("{count} student(s) could not be removed.", { count: failed.length }));
+        setSelectedLearnerIds(failed.map((item) => item.id));
+      } else {
+        setSelectedLearnerIds([]);
+      }
+      await load();
+      if (failed.length < results.length) setNotice(t("Roster updated."));
+    } finally {
+      setBulkBusy(false);
+    }
+  }
+
   async function addPattern(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
@@ -233,6 +281,16 @@ export function ClassPage({ groupId }: { groupId: string }) {
       })),
   ];
   const activeCount = roster.filter((entry) => entry.status === "ACTIVE").length;
+  const filteredRoster = roster.filter((entry) => {
+    if (rosterStatusFilter !== "ALL" && entry.status !== rosterStatusFilter) return false;
+    if (rosterPlanFilter === "NONE" && entry.tuitionPlan) return false;
+    if (rosterPlanFilter === "PACKAGE" && entry.tuitionPlan?.type !== "PACKAGE") return false;
+    if (rosterPlanFilter === "FIXED_PERIOD" && entry.tuitionPlan?.type !== "FIXED_PERIOD") return false;
+    if (rosterSearch && !entry.learner.name.toLowerCase().includes(rosterSearch.toLowerCase())) return false;
+    return true;
+  });
+  const hasRosterFilters = Boolean(rosterSearch || rosterStatusFilter !== "ALL" || rosterPlanFilter !== "ALL");
+  const visibleSelectedIds = selectedLearnerIds.filter((id) => roster.some((entry) => entry.learner.id === id));
 
   return <main className="page-content">
     <div className="page-heading">
@@ -245,7 +303,47 @@ export function ClassPage({ groupId }: { groupId: string }) {
       <div style={{ display: "flex", flexDirection: "column", gap: 18, minWidth: 0 }}>
         <section className="panel">
           <div className="panel-header"><div><h2 className="panel-title">{t("Roster")}</h2></div><Badge>{activeCount}</Badge></div>
-          <div className="table-wrap"><Table className="data-table compact-table"><thead><tr><th>{t("Student")}</th><th className="hidden md:table-cell">{t("Started")}</th><th className="hidden md:table-cell">{t("Tuition")}</th><th>{t("Status")}</th><th /></tr></thead><tbody>{roster.map((enrolment) => <tr key={enrolment.id}><td><Link href={`/students/${enrolment.learner.id}`} className="person-name text-link">{enrolment.learner.name}</Link></td><td className="hidden md:table-cell">{date(enrolment.startDate)}</td><td className="hidden md:table-cell">{enrolment.tuitionPlan ? `${t(enrolment.tuitionPlan.type === "PACKAGE" ? "Package" : "Fixed period")} · ${enrolment.tuitionPlan.credits ?? ""}` : t("Not set")}</td><td><Badge variant={enrolment.status === "ACTIVE" ? "default" : "secondary"}>{t(enrolment.status.toLowerCase())}</Badge></td><td>{enrolment.status === "ACTIVE" && !("groupOnly" in enrolment) && <Button variant="ghost" size="sm" onClick={() => void removeEnrolment(enrolment.id, enrolment.learner.name)} aria-label={t("End enrolment")}><Trash2 size={13} /></Button>}</td></tr>)}{!roster.length && <tr><td colSpan={5}><p className="empty-copy" style={{ margin: 0, padding: "16px 0" }}>{t("No students yet")}</p></td></tr>}</tbody></Table></div>
+          {roster.length > 0 && (
+            <div className="section-toolbar" style={{ padding: "0 16px 12px" }}>
+              <label className="search-field"><Search size={14} /><Input aria-label={t("Search roster")} placeholder={t("Search students…")} value={rosterSearch} onChange={(event) => setRosterSearch(event.target.value)} /></label>
+              <Select aria-label={t("Filter roster by status")} value={rosterStatusFilter} onChange={(event) => setRosterStatusFilter(event.target.value)} className="w-[150px] max-sm:w-full">
+                <option value="ALL">{t("All statuses")}</option>
+                <option value="ACTIVE">{t("Active")}</option>
+                <option value="ARCHIVED">{t("Archived")}</option>
+              </Select>
+              <Select aria-label={t("Filter roster by plan")} value={rosterPlanFilter} onChange={(event) => setRosterPlanFilter(event.target.value)} className="w-[155px] max-sm:w-full">
+                <option value="ALL">{t("All plans")}</option>
+                <option value="PACKAGE">{t("Prepaid package")}</option>
+                <option value="FIXED_PERIOD">{t("Fixed period")}</option>
+                <option value="NONE">{t("No plan")}</option>
+              </Select>
+              {hasRosterFilters && (
+                <div className="filter-chips">
+                  {rosterSearch && <span className="filter-chip">{t("Search: {query}", { query: rosterSearch })}<Button variant="ghost" size="sm" onClick={() => setRosterSearch("")} aria-label={t("Clear search")}>×</Button></span>}
+                  {rosterStatusFilter !== "ALL" && <span className="filter-chip">{t("Status: {status}", { status: t(rosterStatusFilter.toLowerCase()) })}<Button variant="ghost" size="sm" onClick={() => setRosterStatusFilter("ALL")} aria-label={t("Clear status filter")}>×</Button></span>}
+                  {rosterPlanFilter !== "ALL" && <span className="filter-chip">{t("Plan")}: {t(rosterPlanFilter === "PACKAGE" ? "Prepaid package" : rosterPlanFilter === "FIXED_PERIOD" ? "Fixed period" : "No plan")}<Button variant="ghost" size="sm" onClick={() => setRosterPlanFilter("ALL")} aria-label={t("Clear plan filter")}>×</Button></span>}
+                  <Button variant="ghost" size="sm" onClick={() => { setRosterSearch(""); setRosterStatusFilter("ALL"); setRosterPlanFilter("ALL"); }}>{t("Clear filters")}</Button>
+                </div>
+              )}
+            </div>
+          )}
+          {visibleSelectedIds.length > 0 && (
+            <div className="mx-4 mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/50 px-3 py-2 text-sm" role="region" aria-label={t("Roster bulk actions")}>
+              <div className="flex items-center gap-2">
+                <strong>{t("{count} selected", { count: visibleSelectedIds.length })}</strong>
+                <Button type="button" variant="ghost" size="sm" disabled={bulkBusy} onClick={() => setSelectedLearnerIds([])}>{t("Clear")}</Button>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button type="button" variant="secondary" size="sm" disabled={bulkBusy} onClick={() => router.push(`/messages?learners=${visibleSelectedIds.join(",")}`)}>
+                  <MessageSquare size={13} />{t("Message")}
+                </Button>
+                <Button type="button" variant="destructive" size="sm" disabled={bulkBusy} onClick={() => void bulkRemoveRoster(roster)}>
+                  <Trash2 size={13} />{t("Remove")}
+                </Button>
+              </div>
+            </div>
+          )}
+          <div className="table-wrap"><Table className="data-table compact-table"><thead><tr><th className="w-10"><Checkbox aria-label={t("Select all students")} checked={filteredRoster.length > 0 && filteredRoster.every((entry) => selectedLearnerIds.includes(entry.learner.id))} onCheckedChange={(checked) => setSelectedLearnerIds(checked ? filteredRoster.map((entry) => entry.learner.id) : [])} /></th><th>{t("Student")}</th><th className="hidden md:table-cell">{t("Started")}</th><th className="hidden md:table-cell">{t("Tuition")}</th><th>{t("Status")}</th><th aria-label={t("Actions")} /></tr></thead><tbody>{filteredRoster.map((enrolment) => <tr key={enrolment.id}><td><Checkbox aria-label={t("Select student")} checked={selectedLearnerIds.includes(enrolment.learner.id)} onCheckedChange={(checked) => setSelectedLearnerIds((current) => checked ? [...current, enrolment.learner.id] : current.filter((id) => id !== enrolment.learner.id))} /></td><td><Link href={`/students/${enrolment.learner.id}`} className="person-name text-link">{enrolment.learner.name}</Link></td><td className="hidden md:table-cell">{date(enrolment.startDate)}</td><td className="hidden md:table-cell">{enrolment.tuitionPlan ? `${t(enrolment.tuitionPlan.type === "PACKAGE" ? "Package" : "Fixed period")} · ${enrolment.tuitionPlan.credits ?? ""}` : t("Not set")}</td><td><Badge variant={enrolment.status === "ACTIVE" ? "default" : "secondary"}>{t(enrolment.status.toLowerCase())}</Badge></td><td>{enrolment.status === "ACTIVE" && ("groupOnly" in enrolment ? <Button variant="ghost" size="sm" onClick={() => void removeGroupStudent(enrolment.learner.id, enrolment.learner.name)} aria-label={t("Remove student")}><Trash2 size={13} /></Button> : <Button variant="ghost" size="sm" onClick={() => void removeEnrolment(enrolment.id, enrolment.learner.name)} aria-label={t("End enrolment")}><Trash2 size={13} /></Button>)}</td></tr>)}{!filteredRoster.length && <tr><td colSpan={6}><p className="empty-copy" style={{ margin: 0, padding: "16px 0" }}>{hasRosterFilters ? t("No matching students") : t("No students yet")}</p></td></tr>}</tbody></Table></div>
           <form className="inline-form roster-form" onSubmit={(event) => void enrol(event)}>
             <div className="field"><Label htmlFor="learnerId">{t("Student")}</Label><Select id="learnerId" name="learnerId" required><option value="">{t("Select student")}</option>{learners.filter((learner) => !roster.some((entry) => entry.learner.id === learner.id && entry.status === "ACTIVE")).map((learner) => <option key={learner.id} value={learner.id}>{learner.name}</option>)}</Select></div>
             <div className="field"><Label htmlFor="startDate">{t("Start")}</Label><Input id="startDate" name="startDate" type="date" /></div>

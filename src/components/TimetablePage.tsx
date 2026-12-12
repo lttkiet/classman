@@ -18,7 +18,7 @@ type Session = {
   id: string; title: string; startsAt: string; endsAt: string; status: string; location: string | null;
   group?: { id: string; name: string; subject: string | null } | null;
   teacher: { id: string; name: string };
-  participants: { learner: { id: string; name: string } }[];
+  participants: { attendance?: string; learner: { id: string; name: string } }[];
 };
 type Student = { id: string; name: string; className: string; level: string | null; isOwn: boolean };
 type Group = { id: string; name: string; subject: string | null; isOwn: boolean; students: Student[] };
@@ -92,8 +92,12 @@ export function TimetablePage({ role, userId }: { role: string; userId: string }
   const [error, setError] = useState("");
   const [view, setView] = useState<"day" | "week">("day");
   const [offset, setOffset] = useState(0);
+  const [search, setSearch] = useState("");
   const [teacherFilter, setTeacherFilter] = useState("all");
   const [classFilter, setClassFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState("active");
+  const [attendanceFilter, setAttendanceFilter] = useState("all");
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [creating, setCreating] = useState(false);
   const manager = role === "OWNER" || role === "MANAGER";
 
@@ -103,26 +107,37 @@ export function TimetablePage({ role, userId }: { role: string; userId: string }
       const [sessionResponse, pickerResponse, teamResponse] = await Promise.all([
         fetch("/api/v1/sessions", { cache: "no-store" }),
         fetch("/api/v1/students/picker", { cache: "no-store" }),
-        fetch("/api/v1/team", { cache: "no-store" }),
+        manager ? fetch("/api/v1/team", { cache: "no-store" }) : Promise.resolve(null),
       ]);
-      const [sessionResult, pickerResult, teamResult] = await Promise.all([sessionResponse.json(), pickerResponse.json(), teamResponse.json()]);
+      const [sessionResult, pickerResult, teamResult] = await Promise.all([
+        sessionResponse.json(),
+        pickerResponse.json(),
+        teamResponse ? teamResponse.json() : Promise.resolve({ data: [] }),
+      ]);
       if (!sessionResponse.ok) throw new Error(sessionResult.error ?? "Could not load the timetable.");
       if (!pickerResponse.ok) throw new Error(pickerResult.error ?? "Could not load students.");
-      setSessions(sessionResult.data ?? []);
+      const loadedSessions: Session[] = sessionResult.data ?? [];
+      setNowMs(Date.now());
+      setSessions(loadedSessions);
       setPicker(pickerResult.data ?? { groups: [], oneToOne: [] });
-      setTeachers(teamResponse.ok ? (teamResult.data ?? []).map((member: { user: Teacher; role: string }) => ({ ...member.user, role: member.role })) : []);
+      if (teamResponse?.ok) {
+        setTeachers((teamResult.data ?? []).map((member: { user: Teacher; role: string }) => ({ ...member.user, role: member.role })));
+      } else {
+        const seen = new Map<string, Teacher>();
+        for (const s of loadedSessions) seen.set(s.teacher.id, { ...s.teacher, role: "TEACHER" });
+        setTeachers([...seen.values()].sort((a, b) => a.name.localeCompare(b.name)));
+      }
       setError("");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not load the timetable.");
     } finally { setLoading(false); }
-  }, []);
+  }, [manager]);
 
   useEffect(() => { void Promise.resolve().then(load); }, [load]);
 
   const baseDate = useMemo(() => {
-    const now = new Date();
-    return new Date(now.getTime() + offset * 86400000);
-  }, [offset]);
+    return new Date(nowMs + offset * 86400000);
+  }, [nowMs, offset]);
 
   const weekDays = useMemo(
     () => Array.from({ length: 7 }, (_, index) => dayKey(new Date(baseDate.getTime() + index * 86400000))),
@@ -130,15 +145,42 @@ export function TimetablePage({ role, userId }: { role: string; userId: string }
   );
 
   const filtered = useMemo(() => {
+    const query = search.trim().toLowerCase();
     return sessions.filter((session) => {
-      if (session.status === "CANCELLED") return false;
+      if (statusFilter === "active" && session.status === "CANCELLED") return false;
+      if (statusFilter !== "active" && statusFilter !== "all") {
+        const appearance = sessionAppearance(session, nowMs).label;
+        const targetLabel = statusFilter === "IN_PROGRESS" ? "In progress"
+          : statusFilter === "STARTING_SOON" ? "Starting soon"
+          : statusFilter === "SCHEDULED" ? "Scheduled"
+          : statusFilter === "COMPLETED" ? "Completed"
+          : "Cancelled";
+        if (appearance !== targetLabel) return false;
+      }
       if (teacherFilter !== "all" && session.teacher.id !== teacherFilter) return false;
-      if (classFilter !== "all" && session.group?.id !== classFilter) return false;
+      if (classFilter === "one-to-one" && session.group) return false;
+      if (classFilter !== "all" && classFilter !== "one-to-one" && session.group?.id !== classFilter) return false;
+      if (attendanceFilter === "unmarked" && !session.participants.some((p) => (p.attendance ?? "NOT_MARKED") === "NOT_MARKED")) return false;
+      if (attendanceFilter === "marked" && (!session.participants.length || session.participants.some((p) => (p.attendance ?? "NOT_MARKED") === "NOT_MARKED"))) return false;
+      if (query) {
+        const hay = `${session.title} ${session.location ?? ""} ${session.teacher.name} ${session.group?.name ?? ""} ${session.participants.map((p) => p.learner.name).join(" ")}`.toLowerCase();
+        if (!hay.includes(query)) return false;
+      }
       const key = dayKey(session.startsAt);
       if (view === "day") return key === dayKey(baseDate);
       return weekDays.includes(key);
     }).sort((a, b) => a.startsAt.localeCompare(b.startsAt));
-  }, [sessions, teacherFilter, classFilter, view, baseDate, dayKey, weekDays]);
+  }, [sessions, search, statusFilter, teacherFilter, classFilter, attendanceFilter, nowMs, view, baseDate, dayKey, weekDays]);
+
+  const hasFilters = Boolean(search || teacherFilter !== "all" || classFilter !== "all" || statusFilter !== "active" || attendanceFilter !== "all");
+
+  function clearFilters() {
+    setSearch("");
+    setTeacherFilter("all");
+    setClassFilter("all");
+    setStatusFilter("active");
+    setAttendanceFilter("all");
+  }
 
   const grouped = useMemo(() => {
     const map = new Map<string, Session[]>();
@@ -171,9 +213,22 @@ export function TimetablePage({ role, userId }: { role: string; userId: string }
       </div>
     </div>
     <div className="workflow-toolbar timetable-filters">
-      <div className="field"><Label htmlFor="teacher-filter">{t("Filter by teacher")}</Label><Select id="teacher-filter" value={teacherFilter} onChange={(event) => setTeacherFilter(event.target.value)}><option value="all">{t("All teachers")}</option>{teachers.map((teacher) => <option key={teacher.id} value={teacher.id}>{teacher.name}</option>)}</Select></div>
-      <div className="field"><Label htmlFor="class-filter">{t("Filter by class")}</Label><Select id="class-filter" value={classFilter} onChange={(event) => setClassFilter(event.target.value)}><option value="all">{t("All classes")}</option>{picker.groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</Select></div>
+      <div className="field"><Label htmlFor="timetable-search">{t("Search")}</Label><label className="search-field"><Search size={14} /><Input id="timetable-search" aria-label={t("Search sessions")} placeholder={t("Search sessions…")} value={search} onChange={(event) => setSearch(event.target.value)} /></label></div>
+      <div className="field"><Label htmlFor="teacher-filter">{t("Teacher")}</Label><Select id="teacher-filter" value={teacherFilter} onChange={(event) => setTeacherFilter(event.target.value)}><option value="all">{t("All teachers")}</option>{teachers.map((teacher) => <option key={teacher.id} value={teacher.id}>{teacher.name}</option>)}</Select></div>
+      <div className="field"><Label htmlFor="class-filter">{t("Class")}</Label><Select id="class-filter" value={classFilter} onChange={(event) => setClassFilter(event.target.value)}><option value="all">{t("All classes")}</option>{picker.groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}<option value="one-to-one">{t("One-to-one")}</option></Select></div>
+      <div className="field"><Label htmlFor="status-filter">{t("Status")}</Label><Select id="status-filter" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}><option value="active">{t("Open sessions")}</option><option value="all">{t("All statuses")}</option><option value="IN_PROGRESS">{t("In progress")}</option><option value="STARTING_SOON">{t("Starting soon")}</option><option value="SCHEDULED">{t("Scheduled")}</option><option value="COMPLETED">{t("Completed")}</option><option value="CANCELLED">{t("Cancelled")}</option></Select></div>
+      <div className="field"><Label htmlFor="attendance-filter">{t("Attendance")}</Label><Select id="attendance-filter" value={attendanceFilter} onChange={(event) => setAttendanceFilter(event.target.value)}><option value="all">{t("All attendance")}</option><option value="unmarked">{t("Needs marking")}</option><option value="marked">{t("All marked")}</option></Select></div>
     </div>
+    {hasFilters && (
+      <div className="filter-chips mb-3">
+        {search && <span className="filter-chip">{t("Search: {query}", { query: search })}<Button variant="ghost" size="sm" onClick={() => setSearch("")} aria-label={t("Clear search")}>×</Button></span>}
+        {teacherFilter !== "all" && <span className="filter-chip">{t("Teacher")}: {teachers.find((item) => item.id === teacherFilter)?.name ?? teacherFilter}<Button variant="ghost" size="sm" onClick={() => setTeacherFilter("all")} aria-label={t("Clear teacher filter")}>×</Button></span>}
+        {classFilter !== "all" && <span className="filter-chip">{t("Class")}: {classFilter === "one-to-one" ? t("One-to-one") : (picker.groups.find((item) => item.id === classFilter)?.name ?? classFilter)}<Button variant="ghost" size="sm" onClick={() => setClassFilter("all")} aria-label={t("Clear class filter")}>×</Button></span>}
+        {statusFilter !== "active" && <span className="filter-chip">{t("Status")}: {t(statusFilter === "all" ? "All statuses" : statusFilter === "IN_PROGRESS" ? "In progress" : statusFilter === "STARTING_SOON" ? "Starting soon" : statusFilter === "SCHEDULED" ? "Scheduled" : statusFilter === "COMPLETED" ? "Completed" : "Cancelled")}<Button variant="ghost" size="sm" onClick={() => setStatusFilter("active")} aria-label={t("Clear status filter")}>×</Button></span>}
+        {attendanceFilter !== "all" && <span className="filter-chip">{t("Attendance")}: {t(attendanceFilter === "unmarked" ? "Needs marking" : "All marked")}<Button variant="ghost" size="sm" onClick={() => setAttendanceFilter("all")} aria-label={t("Clear attendance filter")}>×</Button></span>}
+        <Button variant="ghost" size="sm" onClick={clearFilters}>{t("Clear filters")}</Button>
+      </div>
+    )}
     <div className="mb-3 flex flex-wrap items-center gap-4 text-xs text-muted-foreground" aria-label={t("Session status legend")}>
       <span className="inline-flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-amber-500" />{t("In progress")}</span>
       <span className="inline-flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-sky-500" />{t("Starting soon")}</span>
@@ -182,16 +237,16 @@ export function TimetablePage({ role, userId }: { role: string; userId: string }
       <span className="inline-flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-destructive" />{t("Cancelled")}</span>
     </div>
     {loading ? <div className="panel empty-state"><div className="empty-title">{t("Loading your timetable…")}</div></div>
-      : view === "day" && grouped.length === 0 ? <div className="panel empty-state"><div className="empty-icon"><CalendarDays size={19} /></div><div className="empty-title">{t("Nothing scheduled here")}</div><div className="empty-copy">{t("No sessions on this day.")}</div><Button type="button" onClick={() => setCreating(true)}><Plus size={14} /> {t("Create session")}</Button></div>
+      : view === "day" && grouped.length === 0 ? <div className="panel empty-state"><div className="empty-icon"><CalendarDays size={19} /></div><div className="empty-title">{hasFilters ? t("No matching sessions") : t("Nothing scheduled here")}</div><div className="empty-copy">{hasFilters ? t("Try another search or filter.") : t("No sessions on this day.")}</div>{hasFilters ? <Button type="button" variant="ghost" onClick={clearFilters}>{t("Clear filters")}</Button> : <Button type="button" onClick={() => setCreating(true)}><Plus size={14} /> {t("Create session")}</Button>}</div>
       : <div className={view === "week" ? "grid gap-3 md:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7" : "agenda"}>{grouped.map(([day, items]) => <section key={day} className="panel agenda-day">
         <div className="panel-header"><div><div className="panel-title">{dateLabel(`${day}T12:00:00Z`)}</div><p className="panel-subtitle">{t(items.length === 1 ? "{count} session" : "{count} sessions", { count: items.length })}</p></div></div>
-        {items.length === 0 ? <p className="empty-copy" style={{ padding: "0 18px 18px" }}>{t("No sessions")}</p> : view === "week" ? <div className="flex flex-col gap-2 px-3 pb-3">{items.map((session) => { const style = sessionAppearance(session, Date.now()); return <Link key={session.id} href={`/sessions/${session.id}`} className={`flex flex-col gap-1 rounded-lg border p-2.5 text-xs transition-colors ${style.cardClass}`}>
+        {items.length === 0 ? <p className="empty-copy" style={{ padding: "0 18px 18px" }}>{t("No sessions")}</p> : view === "week" ? <div className="flex flex-col gap-2 px-3 pb-3">{items.map((session) => { const style = sessionAppearance(session, nowMs); return <Link key={session.id} href={`/sessions/${session.id}`} className={`flex flex-col gap-1 rounded-lg border p-2.5 text-xs transition-colors ${style.cardClass}`}>
           <div className="font-semibold text-foreground">{timeLabel(session.startsAt)}–{timeLabel(session.endsAt)}</div>
           <div className="font-bold text-foreground leading-snug">{session.title}</div>
           <div className="text-muted-foreground">{session.group?.name ?? t("Study session")} · {session.teacher.name}</div>
           {session.location && <div className="inline-flex items-center gap-1 text-muted-foreground"><MapPin size={11} />{session.location}</div>}
           <div className="pt-1"><Badge variant={style.badgeVariant}>{t(style.label)}</Badge></div>
-        </Link>; })}</div> : <div className="agenda-list">{items.map((session) => { const style = sessionAppearance(session, Date.now()); return <Link key={session.id} href={`/sessions/${session.id}`} className={`agenda-row rounded-lg border px-3 transition-colors ${style.cardClass}`}>
+        </Link>; })}</div> : <div className="agenda-list">{items.map((session) => { const style = sessionAppearance(session, nowMs); return <Link key={session.id} href={`/sessions/${session.id}`} className={`agenda-row rounded-lg border px-3 transition-colors ${style.cardClass}`}>
           <div className="agenda-time"><strong>{timeLabel(session.startsAt)}</strong><span>{timeLabel(session.endsAt)}</span></div>
           <div className={`agenda-stripe ${style.stripeClass}`} />
           <div className="agenda-copy">

@@ -149,7 +149,7 @@ export async function createResource(ctx: WorkspaceContext, resource: ResourceNa
 
   if (resource === "learners") {
     if (ctx.membership.role === "TEACHER") data.assignedTeacherId = ctx.user.id;
-    if (data.assignedTeacherId) await requireMember(ctx, String(data.assignedTeacherId), "TEACHER");
+    if (data.assignedTeacherId) await requireMember(ctx, String(data.assignedTeacherId));
     const groupId = data.groupId ? String(data.groupId) : "";
     if (!groupId) throw new WorkspaceError("A student must belong to at least one class.", 422);
     await requireGroup(ctx, groupId);
@@ -322,7 +322,7 @@ export async function updateResource(ctx: WorkspaceContext, resource: ResourceNa
 
   if (resource === "learners") {
     if (ctx.membership.role === "TEACHER") delete data.assignedTeacherId;
-    if (data.assignedTeacherId) await requireMember(ctx, String(data.assignedTeacherId), "TEACHER");
+    if (data.assignedTeacherId) await requireMember(ctx, String(data.assignedTeacherId));
   }
 
   if (resource === "notes") {

@@ -301,8 +301,10 @@ h1, h2, h3, .brand-name, .stat-value, .schedule-date { font-family: "Aptos Displ
 .progress-track { height: 6px; border-radius: 5px; background: #eef1ed; overflow: hidden; }
 .progress-fill { height: 100%; border-radius: inherit; background: #77a889; }
 .progress-number { text-align: right; color: #89948d; font-size: 9px; }
-.section-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 15px; }
-.search-field { min-width: 230px; height: 37px; padding: 0 11px; display: flex; gap: 8px; align-items: center; border: 1px solid var(--line); border-radius: 10px; background: white; color: #9aa39e; }
+.section-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 10px; margin-bottom: 15px; }
+.search-field { min-width: 210px; flex: 1 1 220px; max-width: 320px; height: 37px; padding: 0 11px; display: flex; gap: 8px; align-items: center; border: 1px solid var(--line); border-radius: 10px; background: white; color: #9aa39e; }
+.section-toolbar .filter-chips { width: 100%; }
+.field .search-field input { width: 100%; min-width: 0; min-height: 0; padding: 0; border: 0; outline: 0; background: transparent; }
 .search-field input { width: 100%; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--ink); font-size: 11px; }
 .table-wrap { width: 100%; max-width: 100%; overflow-x: auto; }
 .table-wrap thead th:first-child,
@@ -497,7 +499,7 @@ h1, h2, h3, .brand-name, .stat-value, .schedule-date { font-family: "Aptos Displ
   .session-tag { display: none; }
   .progress-item { grid-template-columns: 82px 1fr 27px; gap: 7px; }
   .section-toolbar { align-items: stretch; flex-direction: column; }
-  .search-field { width: 100%; }
+  .search-field { width: 100%; max-width: none; flex: none; }
   .form-grid { grid-template-columns: 1fr; }
   .field.full { grid-column: auto; }
   .auth-main { padding: 26px 22px; }
@@ -567,7 +569,7 @@ button:disabled { cursor: wait; opacity: .6; }
 .segmented-control button[data-variant="default"],
 .library-filters button[data-variant="default"] { background: white; color: var(--green-dark); box-shadow: 0 1px 4px #203b2220; font-weight: 700; }
 .workflow-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 18px; flex-wrap: wrap; }
-.timetable-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 220px)); align-items: end; justify-content: start; gap: 12px; }
+.timetable-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); width: 100%; align-items: end; gap: 12px; }
 .stat-label, .stat-foot, .session-time, .task-meta, .session-meta { font-size: 12px; }
 .session-title, .task-title { font-size: 14px; }
 .text-link, .progress-item { font-size: 13px; }

@@ -2,13 +2,15 @@
 
 import Link from "next/link";
 import { FormEvent, useCallback, useEffect, useState } from "react";
-import { Check, FileText, GraduationCap, Pencil, ReceiptText, X } from "lucide-react";
+import { Archive, ArchiveRestore, Check, FileText, GraduationCap, Pencil, ReceiptText, Search, Trash2, X } from "lucide-react";
 import { useLanguage } from "@/components/LanguageProvider";
 import { useWorkspaceFormat } from "@/components/WorkspaceFormatProvider";
+import { useConfirmDialog } from "@/components/ui/confirm-provider";
 import { DialogShell } from "@/components/ui/dialog";
 import { RecurringTuitionDialog } from "@/components/RecurringTuitionDialog";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
@@ -57,8 +59,11 @@ const weekdayLabel: Record<number, string> = { 1: "Mon", 2: "Tue", 3: "Wed", 4: 
 export function GradePage({ gradeId }: { gradeId: string }) {
   const { t, language } = useLanguage();
   const { timezone, currency } = useWorkspaceFormat();
+  const { confirm } = useConfirmDialog();
   const date = (value: string) => formatMediumDate(value, language, timezone);
   const [data, setData] = useState<GradeDetail | null>(null);
+  const [teachers, setTeachers] = useState<{ id: string; name: string }[]>([]);
+  const [grades, setGrades] = useState<{ id: string; name: string; status: string }[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -68,6 +73,13 @@ export function GradePage({ gradeId }: { gradeId: string }) {
   const [editName, setEditName] = useState("");
   const [editDescription, setEditDescription] = useState("");
   const [editStatus, setEditStatus] = useState("ACTIVE");
+  const [classSearch, setClassSearch] = useState("");
+  const [classStatusFilter, setClassStatusFilter] = useState("ALL");
+  const [classTeacherFilter, setClassTeacherFilter] = useState("ALL");
+  const [selectedClassIds, setSelectedClassIds] = useState<string[]>([]);
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkTeacherId, setBulkTeacherId] = useState("");
+  const [bulkGradeId, setBulkGradeId] = useState("");
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -76,6 +88,20 @@ export function GradePage({ gradeId }: { gradeId: string }) {
       const result = await response.json();
       if (!response.ok) throw new Error(result.error ?? "Could not load this grade.");
       setData(result.data);
+      if (result.data?.isManager) {
+        const [teamRes, gradesRes] = await Promise.all([
+          fetch("/api/v1/team", { cache: "no-store" }),
+          fetch("/api/v1/grades", { cache: "no-store" }),
+        ]);
+        if (teamRes.ok) {
+          const teamJson = await teamRes.json();
+          setTeachers((teamJson.data ?? []).map((member: { user: { id: string; name: string } }) => member.user));
+        }
+        if (gradesRes.ok) {
+          const gradesJson = await gradesRes.json();
+          setGrades((gradesJson.data ?? []).map((grade: { id: string; name: string; status: string }) => grade));
+        }
+      }
       setError("");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not load this grade.");
@@ -124,6 +150,67 @@ export function GradePage({ gradeId }: { gradeId: string }) {
     }
   }
 
+  async function bulkPatchClasses(payload: Record<string, unknown>) {
+    if (!selectedClassIds.length) return;
+    setBulkBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const results = await Promise.all(selectedClassIds.map(async (id) => {
+        const res = await fetch(`/api/v1/classes/${id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        if (res.ok) return { id, ok: true as const };
+        const json = await res.json().catch(() => ({}));
+        return { id, ok: false as const, error: String(json.error ?? "") };
+      }));
+      const failed = results.filter((res) => !res.ok);
+      if (failed.length) {
+        setError(failed[0]?.error || t("{count} class(es) could not be updated.", { count: failed.length }));
+        setSelectedClassIds(failed.map((item) => item.id));
+      } else {
+        setSelectedClassIds([]);
+      }
+      await load();
+      if (failed.length < results.length) setNotice(t("Classes updated."));
+    } finally {
+      setBulkBusy(false);
+    }
+  }
+
+  async function bulkDeleteClasses() {
+    if (!selectedClassIds.length) return;
+    if (!(await confirm({
+      title: t("Delete {count} selected?", { count: selectedClassIds.length }),
+      description: t("This permanently removes the selected classes. This cannot be undone."),
+      confirmLabel: t("Delete"),
+    }))) return;
+    setBulkBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const results = await Promise.all(selectedClassIds.map(async (id) => {
+        const res = await fetch(`/api/v1/classes/${id}`, { method: "DELETE" });
+        if (res.ok) return { id, ok: true as const };
+        const json = await res.json().catch(() => ({}));
+        return { id, ok: false as const, error: String(json.error ?? "") };
+      }));
+      const failed = results.filter((res) => !res.ok);
+      if (failed.length) {
+        setError(failed[0]?.error || t("{count} class(es) could not be deleted.", { count: failed.length }));
+        setSelectedClassIds(failed.map((item) => item.id));
+      } else {
+        setSelectedClassIds([]);
+      }
+      await load();
+      if (failed.length < results.length) setNotice(t("Classes deleted."));
+    } finally {
+      setBulkBusy(false);
+    }
+  }
+
   function formatPeriod(startDate: string | null, endDate: string | null) {
     if (startDate && endDate) return `${date(startDate)} – ${date(endDate)}`;
     if (startDate) return t("From {date}", { date: date(startDate) });
@@ -163,6 +250,20 @@ export function GradePage({ gradeId }: { gradeId: string }) {
       </main>
     );
   }
+
+  const teacherOptions = teachers.length
+    ? teachers
+    : [...new Map(data.classes.filter((cls) => cls.mainTeacher).map((cls) => [cls.mainTeacher!.id, cls.mainTeacher!])).values()];
+
+  const filteredClasses = data.classes.filter((cls) => {
+    if (classStatusFilter !== "ALL" && cls.status !== classStatusFilter) return false;
+    if (classTeacherFilter === "UNASSIGNED" && cls.mainTeacher) return false;
+    if (classTeacherFilter !== "ALL" && classTeacherFilter !== "UNASSIGNED" && cls.mainTeacher?.id !== classTeacherFilter) return false;
+    if (classSearch && !`${cls.name} ${cls.subject ?? ""} ${cls.level ?? ""} ${cls.description ?? ""} ${cls.mainTeacher?.name ?? ""}`.toLowerCase().includes(classSearch.toLowerCase())) return false;
+    return true;
+  });
+  const hasClassFilters = Boolean(classSearch || classStatusFilter !== "ALL" || classTeacherFilter !== "ALL");
+  const selectedClasses = data.classes.filter((cls) => selectedClassIds.includes(cls.id));
 
   return (
     <main className="page-content">
@@ -216,10 +317,83 @@ export function GradePage({ gradeId }: { gradeId: string }) {
           <Badge>{t("{count} classes", { count: data.classes.length })}</Badge>
         </div>
 
+        {data.classes.length > 0 && (
+          <div className="section-toolbar" style={{ padding: "0 16px 12px" }}>
+            <label className="search-field"><Search size={14} /><Input aria-label={t("Search classes")} placeholder={t("Search classes…")} value={classSearch} onChange={(event) => setClassSearch(event.target.value)} /></label>
+            <Select aria-label={t("Filter by teacher")} value={classTeacherFilter} onChange={(event) => setClassTeacherFilter(event.target.value)} className="w-[170px] max-sm:w-full">
+              <option value="ALL">{t("All teachers")}</option>
+              {teacherOptions.map((teacher) => <option key={teacher.id} value={teacher.id}>{teacher.name}</option>)}
+              <option value="UNASSIGNED">{t("Unassigned")}</option>
+            </Select>
+            <Select aria-label={t("Filter by status")} value={classStatusFilter} onChange={(event) => setClassStatusFilter(event.target.value)} className="w-[155px] max-sm:w-full">
+              <option value="ALL">{t("All statuses")}</option>
+              <option value="ACTIVE">{t("Active")}</option>
+              <option value="ARCHIVED">{t("Archived")}</option>
+            </Select>
+            {hasClassFilters && (
+              <div className="filter-chips">
+                {classSearch && <span className="filter-chip">{t("Search: {query}", { query: classSearch })}<Button variant="ghost" size="sm" onClick={() => setClassSearch("")} aria-label={t("Clear search")}>×</Button></span>}
+                {classTeacherFilter !== "ALL" && <span className="filter-chip">{t("Teacher")}: {classTeacherFilter === "UNASSIGNED" ? t("Unassigned") : (teacherOptions.find((item) => item.id === classTeacherFilter)?.name ?? classTeacherFilter)}<Button variant="ghost" size="sm" onClick={() => setClassTeacherFilter("ALL")} aria-label={t("Clear teacher filter")}>×</Button></span>}
+                {classStatusFilter !== "ALL" && <span className="filter-chip">{t("Status: {status}", { status: t(classStatusFilter.toLowerCase()) })}<Button variant="ghost" size="sm" onClick={() => setClassStatusFilter("ALL")} aria-label={t("Clear status filter")}>×</Button></span>}
+                <Button variant="ghost" size="sm" onClick={() => { setClassSearch(""); setClassTeacherFilter("ALL"); setClassStatusFilter("ALL"); }}>{t("Clear filters")}</Button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {data.isManager && selectedClasses.length > 0 && (
+          <div className="mx-4 mb-3 flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-border bg-muted/50 px-3 py-2 text-sm" role="region" aria-label={t("Class bulk actions")}>
+            <div className="flex items-center gap-2">
+              <strong>{t("{count} selected", { count: selectedClasses.length })}</strong>
+              <Button type="button" variant="ghost" size="sm" disabled={bulkBusy} onClick={() => setSelectedClassIds([])}>{t("Clear")}</Button>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {selectedClasses.some((cls) => cls.status !== "ARCHIVED") && (
+                <Button type="button" variant="outline" size="sm" disabled={bulkBusy} onClick={() => void bulkPatchClasses({ status: "ARCHIVED" })}>
+                  <Archive size={13} />{t("Archive")}
+                </Button>
+              )}
+              {selectedClasses.some((cls) => cls.status === "ARCHIVED") && (
+                <Button type="button" variant="outline" size="sm" disabled={bulkBusy} onClick={() => void bulkPatchClasses({ status: "ACTIVE" })}>
+                  <ArchiveRestore size={13} />{t("Restore")}
+                </Button>
+              )}
+              <div className="flex items-center gap-1.5 max-sm:w-full">
+                <Select aria-label={t("Assign teacher to selected")} value={bulkTeacherId} onChange={(event) => setBulkTeacherId(event.target.value)} className="h-9 w-[155px] max-sm:flex-1">
+                  <option value="">{t("Teacher…")}</option>
+                  <option value="__UNASSIGNED__">{t("Unassigned")}</option>
+                  {teacherOptions.map((teacher) => <option key={teacher.id} value={teacher.id}>{teacher.name}</option>)}
+                </Select>
+                <Button type="button" variant="outline" size="sm" disabled={bulkBusy || !bulkTeacherId} onClick={() => { const next = bulkTeacherId === "__UNASSIGNED__" ? null : bulkTeacherId; setBulkTeacherId(""); void bulkPatchClasses({ mainTeacherId: next }); }}>{t("Assign")}</Button>
+              </div>
+              <div className="flex items-center gap-1.5 max-sm:w-full">
+                <Select aria-label={t("Move selected classes to grade")} value={bulkGradeId} onChange={(event) => setBulkGradeId(event.target.value)} className="h-9 w-[145px] max-sm:flex-1">
+                  <option value="">{t("Grade…")}</option>
+                  <option value="__NONE__">{t("No grade")}</option>
+                  {grades.filter((grade) => grade.id !== gradeId && grade.status !== "ARCHIVED").map((grade) => <option key={grade.id} value={grade.id}>{grade.name}</option>)}
+                </Select>
+                <Button type="button" variant="outline" size="sm" disabled={bulkBusy || !bulkGradeId} onClick={() => { const next = bulkGradeId === "__NONE__" ? null : bulkGradeId; setBulkGradeId(""); void bulkPatchClasses({ gradeId: next }); }}>{t("Move")}</Button>
+              </div>
+              <Button type="button" variant="destructive" size="sm" disabled={bulkBusy} onClick={() => void bulkDeleteClasses()}>
+                <Trash2 size={13} />{t("Delete")}
+              </Button>
+            </div>
+          </div>
+        )}
+
         <div className="table-wrap">
           <Table className="data-table compact-table">
             <thead>
               <tr>
+                {data.isManager && (
+                  <th className="w-10">
+                    <Checkbox
+                      aria-label={t("Select all classes")}
+                      checked={filteredClasses.length > 0 && filteredClasses.every((cls) => selectedClassIds.includes(cls.id))}
+                      onCheckedChange={(checked) => setSelectedClassIds(checked ? filteredClasses.map((cls) => cls.id) : [])}
+                    />
+                  </th>
+                )}
                 <th>{t("Class")}</th>
                 <th className="hidden md:table-cell">{t("Subject")}</th>
                 <th className="hidden md:table-cell">{t("Level")}</th>
@@ -231,8 +405,17 @@ export function GradePage({ gradeId }: { gradeId: string }) {
               </tr>
             </thead>
             <tbody>
-              {data.classes.map((cls) => (
+              {filteredClasses.map((cls) => (
                 <tr key={cls.id}>
+                  {data.isManager && (
+                    <td>
+                      <Checkbox
+                        aria-label={t("Select class")}
+                        checked={selectedClassIds.includes(cls.id)}
+                        onCheckedChange={(checked) => setSelectedClassIds((current) => checked ? [...current, cls.id] : current.filter((id) => id !== cls.id))}
+                      />
+                    </td>
+                  )}
                   <td>
                     <Link href={`/classes/${cls.id}`} className="person-name text-link">
                       {cls.name}
@@ -254,15 +437,19 @@ export function GradePage({ gradeId }: { gradeId: string }) {
                   </td>
                 </tr>
               ))}
-              {!data.classes.length && (
+              {!filteredClasses.length && (
                 <tr>
-                  <td colSpan={8}>
+                  <td colSpan={data.isManager ? 9 : 8}>
                     <div className="empty-state" style={{ padding: "24px 0" }}>
                       <GraduationCap size={20} color="var(--green)" />
-                      <div className="empty-title">{t("No classes yet")}</div>
-                      <Button asChild variant="outline" size="sm">
-                        <Link href="/classes">{t("Add class")}</Link>
-                      </Button>
+                      <div className="empty-title">{hasClassFilters ? t("No matching classes") : t("No classes yet")}</div>
+                      {hasClassFilters ? (
+                        <Button type="button" variant="ghost" size="sm" onClick={() => { setClassSearch(""); setClassTeacherFilter("ALL"); setClassStatusFilter("ALL"); }}>{t("Clear filters")}</Button>
+                      ) : (
+                        <Button asChild variant="outline" size="sm">
+                          <Link href="/classes">{t("Add class")}</Link>
+                        </Button>
+                      )}
                     </div>
                   </td>
                 </tr>

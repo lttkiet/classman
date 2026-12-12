@@ -26,13 +26,15 @@ type Message = {
 const messageTypes = ["LEARNING", "ATTENDANCE", "HOMEWORK", "PROGRESS", "FEE", "ANNOUNCEMENT"] as const;
 const typeLabel = (value: string) => value.replaceAll("_", " ").toLowerCase().replace(/\b\w/g, (letter) => letter.toUpperCase());
 
-export function MessagesPage({ initialLearner, sessionId, initialType }: { initialLearner?: string; sessionId?: string; initialType?: string }) {
+export function MessagesPage({ initialLearner, initialLearners, sessionId, initialType }: { initialLearner?: string; initialLearners?: string[]; sessionId?: string; initialType?: string }) {
   const { t, language } = useLanguage();
   const { timezone } = useWorkspaceFormat();
   const { confirm } = useConfirmDialog();
   const [messages, setMessages] = useState<Message[]>([]);
   const [learners, setLearners] = useState<Learner[]>([]);
-  const [selectedLearners, setSelectedLearners] = useState<string[]>(initialLearner ? [initialLearner] : []);
+  const [selectedLearners, setSelectedLearners] = useState<string[]>(
+    initialLearners?.length ? initialLearners : initialLearner ? [initialLearner] : [],
+  );
   const [selectedRecipients, setSelectedRecipients] = useState<string[]>([]);
   const [recipientTouched, setRecipientTouched] = useState(false);
   const [type, setType] = useState(initialType ?? "LEARNING");

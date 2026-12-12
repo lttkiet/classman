@@ -1,7 +1,8 @@
 "use client";
 
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
-import { BookOpen, CalendarDays, Check, ChevronLeft, ChevronRight, ClipboardList, Columns3, Download, GraduationCap, Plus, Search, Eye, UsersRound, X, Trash2, Pencil, Send, UserPlus } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { Archive, ArchiveRestore, BookOpen, CalendarDays, Check, ChevronLeft, ChevronRight, ClipboardList, Columns3, Download, GraduationCap, MessageSquare, Plus, Search, Eye, Send, UsersRound, X, Trash2, Pencil, UserPlus } from "lucide-react";
 import { useLanguage } from "@/components/LanguageProvider";
 import { useWorkspaceFormat } from "@/components/WorkspaceFormatProvider";
 import { formatDateTime, formatLocalDateTimeInput, formatMediumDate } from "@/lib/format";
@@ -82,25 +83,38 @@ function ResourcePage({ config, role, section }: { config: Config; role: string;
   const { language, t } = useLanguage();
   const { timezone } = useWorkspaceFormat();
   const { confirm } = useConfirmDialog();
+  const router = useRouter();
   const [rows, setRows] = useState<JsonRow[]>([]);
   const [lookups, setLookups] = useState<Record<string, JsonRow[]>>({});
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [classFilter, setClassFilter] = useState("ALL");
+  const [gradeFilter, setGradeFilter] = useState("ALL");
+  const [teacherFilter, setTeacherFilter] = useState("ALL");
+  const [levelFilter, setLevelFilter] = useState("ALL");
+  const [sizeFilter, setSizeFilter] = useState("ALL");
+  const [dueFilter, setDueFilter] = useState("ALL");
+  const [attendanceFilter, setAttendanceFilter] = useState("ALL");
+  const [studentFilter, setStudentFilter] = useState("ALL");
+  const [visibilityFilter, setVisibilityFilter] = useState("ALL");
   const [scheduleFilter, setScheduleFilter] = useState("upcoming");
   const [sortKey, setSortKey] = useState<string | null>(null);
   const [sortDirection, setSortDirection] = useState<"asc" | "desc">("asc");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkGroupId, setBulkGroupId] = useState("");
+  const [bulkTeacherId, setBulkTeacherId] = useState("");
+  const [bulkGradeId, setBulkGradeId] = useState("");
   const [hiddenColumns, setHiddenColumns] = useState<string[]>([]);
   const [showColumnMenu, setShowColumnMenu] = useState(false);
   const [editing, setEditing] = useState<JsonRow | null>(null);
   const [viewing, setViewing] = useState<JsonRow | null>(null);
   const [rosterGroup, setRosterGroup] = useState<JsonRow | null>(null);
   const [creating, setCreating] = useState(false);
-  const [toast, setToast] = useState<"deleted" | "saved" | null>(null);
+  const [toast, setToast] = useState<"deleted" | "saved" | "updated" | null>(null);
   const [error, setError] = useState("");
   const manager = role === "OWNER" || role === "MANAGER";
   const canCreate = manager || ["sessions", "notes", "progress"].includes(config.resource);
@@ -138,20 +152,81 @@ function ResourcePage({ config, role, section }: { config: Config; role: string;
     if (needed.some((field) => field === "groupId")) endpoints.push("groups");
     if (needed.some((field) => field === "gradeId")) endpoints.push("grades");
     if (needed.some((field) => field === "sessionId")) endpoints.push("sessions");
-    if (needed.some((field) => field === "assignedTeacherId" || field === "teacherId")) endpoints.push("team");
+    if (manager && needed.some((field) => field === "assignedTeacherId" || field === "teacherId" || field === "mainTeacherId")) endpoints.push("team");
     Promise.all(endpoints.map(async (endpoint) => {
       const response = await fetch(`/api/v1/${apiResource(endpoint)}`, { cache: "no-store" });
       const result = await response.json();
       if (!response.ok) return [endpoint, []] as const;
       return [endpoint, endpoint === "team" ? result.data.map((membership: JsonRow) => ({ id: String((membership.user as JsonRow).id), name: String((membership.user as JsonRow).name), role: membership.role })) : result.data] as const;
     })).then((data) => setLookups(Object.fromEntries(data))).catch(() => undefined);
-  }, [fields]);
+  }, [fields, manager]);
 
   const statusOptions = useMemo(() => {
     if (config.resource === "assignments") return ["ASSIGNED", "NEEDS_REVIEW", "COMPLETED"];
+    if (config.resource === "sessions") return ["SCHEDULED", "COMPLETED", "CANCELLED"];
     if (["learners", "groups", "grades", "lessons"].includes(config.resource)) return ["ACTIVE", "ARCHIVED"];
     return [];
   }, [config.resource]);
+
+  const teacherOptions = useMemo(() => {
+    if (lookups.team?.length) return lookups.team.map((item) => ({ id: String(item.id), name: String(item.name) }));
+    const seen = new Map<string, string>();
+    for (const row of rows) {
+      const teacher = (row.assignedTeacher ?? row.mainTeacher ?? row.teacher) as JsonRow | undefined;
+      const teacherId = String(row.assignedTeacherId ?? row.mainTeacherId ?? row.teacherId ?? teacher?.id ?? "");
+      if (teacherId && teacher?.name) seen.set(teacherId, String(teacher.name));
+    }
+    return [...seen.entries()].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
+  }, [lookups.team, rows]);
+
+  const levelOptions = useMemo(() => {
+    const levels = new Set<string>();
+    for (const row of rows) {
+      const level = String(row.level ?? "").trim();
+      if (level) levels.add(level);
+    }
+    return [...levels].sort((a, b) => a.localeCompare(b));
+  }, [rows]);
+
+  const gradeOptions = useMemo(() => {
+    if (lookups.grades?.length) return lookups.grades.map((item) => ({ id: String(item.id), name: String(item.name), status: String(item.status ?? "ACTIVE") }));
+    const seen = new Map<string, string>();
+    for (const row of rows) {
+      const grade = row.grade as JsonRow | undefined;
+      if (row.gradeId && grade?.name) seen.set(String(row.gradeId), String(grade.name));
+    }
+    return [...seen.entries()].map(([id, name]) => ({ id, name, status: "ACTIVE" })).sort((a, b) => a.name.localeCompare(b.name));
+  }, [lookups.grades, rows]);
+
+  const classOptions = useMemo(() => {
+    if (lookups.groups?.length) return lookups.groups.map((item) => ({ id: String(item.id), name: String(item.name), status: String(item.status ?? "ACTIVE") }));
+    const seen = new Map<string, string>();
+    for (const row of rows) {
+      const group = row.group as JsonRow | undefined;
+      if (row.groupId && group?.name) seen.set(String(row.groupId), String(group.name));
+      for (const listKey of ["groupLinks", "enrolments"] as const) {
+        const list = row[listKey];
+        if (Array.isArray(list)) {
+          for (const item of list) {
+            const g = item.group as JsonRow | undefined;
+            const id = String(item.groupId ?? g?.id ?? "");
+            if (id && g?.name) seen.set(id, String(g.name));
+          }
+        }
+      }
+    }
+    return [...seen.entries()].map(([id, name]) => ({ id, name, status: "ACTIVE" })).sort((a, b) => a.name.localeCompare(b.name));
+  }, [lookups.groups, rows]);
+
+  const studentOptions = useMemo(() => {
+    if (lookups.learners?.length) return lookups.learners.map((item) => ({ id: String(item.id), name: String(item.name) }));
+    const seen = new Map<string, string>();
+    for (const row of rows) {
+      const learner = row.learner as JsonRow | undefined;
+      if (row.learnerId && learner?.name) seen.set(String(row.learnerId), String(learner.name));
+    }
+    return [...seen.entries()].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
+  }, [lookups.learners, rows]);
 
   useEffect(() => {
     try {
@@ -176,22 +251,101 @@ function ResourcePage({ config, role, section }: { config: Config; role: string;
 
   const filtered = useMemo(() => {
     const searchLower = search.toLowerCase();
+    const now = new Date();
+    const todayKey = centerLocalValue(now, timezone).slice(0, 10);
     return rows.filter((row) => {
       if (statusFilter !== "ALL" && String(row.status ?? "") !== statusFilter) return false;
-      if (config.resource === "assignments" && classFilter !== "ALL") {
+      if ((config.resource === "assignments" || config.resource === "sessions") && classFilter !== "ALL") {
         if (classFilter === "ONE_TO_ONE") {
           if (row.groupId) return false;
         } else if (String(row.groupId ?? "") !== classFilter) {
           return false;
         }
       }
+      if (config.resource === "lessons" && classFilter !== "ALL") {
+        if (classFilter === "NO_CLASS") {
+          if (row.groupId) return false;
+        } else if (String(row.groupId ?? "") !== classFilter) {
+          return false;
+        }
+      }
+      if (config.resource === "learners" && classFilter !== "ALL") {
+        const classIds = new Set<string>();
+        for (const listKey of ["groupLinks", "enrolments"] as const) {
+          const list = row[listKey];
+          if (Array.isArray(list)) {
+            for (const item of list) {
+              const g = item.group as JsonRow | undefined;
+              const id = String(item.groupId ?? g?.id ?? "");
+              if (id) classIds.add(id);
+            }
+          }
+        }
+        if (classFilter === "NO_CLASS") {
+          if (classIds.size > 0) return false;
+        } else if (!classIds.has(classFilter)) {
+          return false;
+        }
+      }
+      if ((config.resource === "groups" || config.resource === "lessons") && gradeFilter !== "ALL") {
+        if (gradeFilter === "NO_GRADE") {
+          if (row.gradeId) return false;
+        } else if (String(row.gradeId ?? "") !== gradeFilter) {
+          return false;
+        }
+      }
+      if (["learners", "groups", "sessions"].includes(config.resource) && teacherFilter !== "ALL") {
+        const rowTeacherId = config.resource === "learners"
+          ? row.assignedTeacherId
+          : config.resource === "groups"
+            ? row.mainTeacherId
+            : row.teacherId;
+        if (teacherFilter === "UNASSIGNED") {
+          if (rowTeacherId) return false;
+        } else if (String(rowTeacherId ?? "") !== teacherFilter) {
+          return false;
+        }
+      }
+      if (["learners", "groups", "lessons"].includes(config.resource) && levelFilter !== "ALL") {
+        const rowLevel = String(row.level ?? "").trim();
+        if (levelFilter === "NO_LEVEL") {
+          if (rowLevel) return false;
+        } else if (rowLevel !== levelFilter) {
+          return false;
+        }
+      }
+      if (config.resource === "grades" && sizeFilter !== "ALL") {
+        const count = rowCount(row, "classes");
+        if (sizeFilter === "HAS_CLASSES" && count === 0) return false;
+        if (sizeFilter === "NO_CLASSES" && count > 0) return false;
+      }
+      if (config.resource === "groups" && sizeFilter !== "ALL") {
+        const count = rowCount(row, "learners");
+        if (sizeFilter === "HAS_STUDENTS" && count === 0) return false;
+        if (sizeFilter === "NO_STUDENTS" && count > 0) return false;
+      }
+      if (config.resource === "assignments" && dueFilter !== "ALL") {
+        if (dueFilter === "NONE" && row.dueAt) return false;
+        if (dueFilter === "OVERDUE" && !(row.dueAt && new Date(String(row.dueAt)) < now && row.status !== "COMPLETED")) return false;
+        if (dueFilter === "TODAY" && !(row.dueAt && centerLocalValue(String(row.dueAt), timezone).slice(0, 10) === todayKey)) return false;
+        if (dueFilter === "UPCOMING" && !(row.dueAt && new Date(String(row.dueAt)) >= now)) return false;
+      }
+      if (config.resource === "sessions" && attendanceFilter !== "ALL" && String(row.attendance ?? "") !== attendanceFilter) {
+        return false;
+      }
+      if ((config.resource === "notes" || config.resource === "progress") && studentFilter !== "ALL" && String(row.learnerId ?? "") !== studentFilter) {
+        return false;
+      }
+      if ((config.resource === "notes" || config.resource === "progress") && visibilityFilter !== "ALL" && String(row.visibility ?? "") !== visibilityFilter) {
+        return false;
+      }
       if (!JSON.stringify(row).toLowerCase().includes(searchLower)) return false;
       if (config.resource !== "sessions" || scheduleFilter === "all") return true;
       const date = new Date(String(row.startsAt));
-      if (scheduleFilter === "today") return centerLocalValue(date, timezone).slice(0, 10) === centerLocalValue(new Date(), timezone).slice(0, 10);
-      return row.status === "SCHEDULED" && new Date(String(row.endsAt)) >= new Date();
+      if (scheduleFilter === "today") return centerLocalValue(date, timezone).slice(0, 10) === todayKey;
+      return row.status === "SCHEDULED" && new Date(String(row.endsAt)) >= now;
     });
-  }, [rows, search, statusFilter, classFilter, scheduleFilter, config.resource, timezone]);
+  }, [rows, search, statusFilter, classFilter, gradeFilter, teacherFilter, levelFilter, sizeFilter, dueFilter, attendanceFilter, studentFilter, visibilityFilter, scheduleFilter, config.resource, timezone]);
 
   const sortValue = (row: JsonRow, key: string) => {
     const parts = key.split(".");
@@ -294,6 +448,42 @@ function ResourcePage({ config, role, section }: { config: Config; role: string;
     setTimeout(() => setToast(null), TOAST_DELAY_MS);
   }
 
+  const selectedRows = useMemo(
+    () => rows.filter((row) => selectedIds.includes(String(row.id))),
+    [rows, selectedIds],
+  );
+
+  const hasActiveFilters = Boolean(
+    search
+    || statusFilter !== "ALL"
+    || classFilter !== "ALL"
+    || gradeFilter !== "ALL"
+    || teacherFilter !== "ALL"
+    || levelFilter !== "ALL"
+    || sizeFilter !== "ALL"
+    || dueFilter !== "ALL"
+    || attendanceFilter !== "ALL"
+    || studentFilter !== "ALL"
+    || visibilityFilter !== "ALL"
+    || (section === "schedule" && scheduleFilter !== "upcoming"),
+  );
+
+  function clearFilters(includeScheduleAll = false) {
+    setSearch("");
+    setStatusFilter("ALL");
+    setClassFilter("ALL");
+    setGradeFilter("ALL");
+    setTeacherFilter("ALL");
+    setLevelFilter("ALL");
+    setSizeFilter("ALL");
+    setDueFilter("ALL");
+    setAttendanceFilter("ALL");
+    setStudentFilter("ALL");
+    setVisibilityFilter("ALL");
+    if (section === "schedule") setScheduleFilter(includeScheduleAll ? "all" : "upcoming");
+    setPage(1);
+  }
+
   async function bulkDelete() {
     if (!selectedIds.length) return;
     if (!(await confirm({
@@ -301,20 +491,102 @@ function ResourcePage({ config, role, section }: { config: Config; role: string;
       description: t("This permanently removes the selected records. This cannot be undone."),
       confirmLabel: t("Delete"),
     }))) return;
-    const results = await Promise.all(selectedIds.map((id) => fetch(`/api/v1/${apiResource(config.resource)}/${id}`, { method: "DELETE" })));
-    const failed = results.filter((res) => !res.ok).length;
-    if (failed) setError(t("{count} item(s) could not be deleted.", { count: failed }));
-    setSelectedIds([]);
-    await load();
-    setToast("deleted");
-    setTimeout(() => setToast(null), TOAST_DELAY_MS);
+    setBulkBusy(true);
+    setError("");
+    try {
+      const results = await Promise.all(selectedIds.map(async (id) => {
+        const res = await fetch(`/api/v1/${apiResource(config.resource)}/${id}`, { method: "DELETE" });
+        if (res.ok) return { id, ok: true as const };
+        const json = await res.json().catch(() => ({}));
+        return { id, ok: false as const, error: String(json.error ?? "") };
+      }));
+      const failed = results.filter((res) => !res.ok);
+      if (failed.length) {
+        setError(failed[0]?.error || t("{count} item(s) could not be deleted.", { count: failed.length }));
+        setSelectedIds(failed.map((item) => item.id));
+      } else {
+        setSelectedIds([]);
+      }
+      await load();
+      if (failed.length < results.length) {
+        setToast("deleted");
+        setTimeout(() => setToast(null), TOAST_DELAY_MS);
+      }
+    } finally {
+      setBulkBusy(false);
+    }
   }
 
-  function exportCsv() {
+  async function bulkPatch(payload: Record<string, unknown>) {
+    if (!selectedIds.length) return;
+    setBulkBusy(true);
+    setError("");
+    try {
+      const results = await Promise.all(selectedIds.map(async (id) => {
+        const res = await fetch(`/api/v1/${apiResource(config.resource)}/${id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        if (res.ok) return { id, ok: true as const };
+        const json = await res.json().catch(() => ({}));
+        return { id, ok: false as const, error: String(json.error ?? "") };
+      }));
+      const failed = results.filter((res) => !res.ok);
+      if (failed.length) {
+        setError(failed[0]?.error || t("{count} item(s) could not be updated.", { count: failed.length }));
+        setSelectedIds(failed.map((item) => item.id));
+      } else {
+        setSelectedIds([]);
+      }
+      await load();
+      if (failed.length < results.length) {
+        setToast("updated");
+        setTimeout(() => setToast(null), TOAST_DELAY_MS);
+      }
+    } finally {
+      setBulkBusy(false);
+    }
+  }
+
+  async function bulkAddToClass() {
+    if (!selectedIds.length || !bulkGroupId) return;
+    setBulkBusy(true);
+    setError("");
+    try {
+      const results = await Promise.all(selectedIds.map(async (learnerId) => {
+        const res = await fetch(`/api/v1/classes/${bulkGroupId}/students`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ learnerId }),
+        });
+        if (res.ok) return { id: learnerId, ok: true as const };
+        const json = await res.json().catch(() => ({}));
+        return { id: learnerId, ok: false as const, error: String(json.error ?? "") };
+      }));
+      const failed = results.filter((res) => !res.ok);
+      if (failed.length) {
+        setError(failed[0]?.error || t("{count} item(s) could not be updated.", { count: failed.length }));
+        setSelectedIds(failed.map((item) => item.id));
+      } else {
+        setSelectedIds([]);
+        setBulkGroupId("");
+      }
+      await load();
+      if (failed.length < results.length) {
+        setToast("updated");
+        setTimeout(() => setToast(null), TOAST_DELAY_MS);
+      }
+    } finally {
+      setBulkBusy(false);
+    }
+  }
+
+  function exportCsv(exportRows: JsonRow[] = sorted) {
     const cols = visibleColumns;
     const escape = (val: string) => `"${val.replaceAll('"', '""')}"`;
     const header = cols.map((col) => escape(t(col.label))).join(",");
-    const body = sorted.map((row) => cols.map((col) => escape(valueAt(row, col.key, language, t, timezone))).join(",")).join("\n");
+    const body = exportRows.map((row) => cols.map((col) => escape(valueAt(row, col.key, language, t, timezone))).join(",")).join("\n");
     const blob = new Blob([`${header}\n${body}`], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
@@ -353,40 +625,214 @@ function ResourcePage({ config, role, section }: { config: Config; role: string;
               </div>
             )}
           </div>
-          {sorted.length > 0 && <Button type="button" variant="outline" size="sm" onClick={exportCsv} aria-label={t("Export CSV")}><Download size={14} />{t("Export")}</Button>}
+          {sorted.length > 0 && <Button type="button" variant="outline" size="sm" onClick={() => exportCsv()} aria-label={t("Export CSV")}><Download size={14} />{t("Export")}</Button>}
         </div>
       </div>
       <div className="section-toolbar" style={{ padding: "0 16px 14px" }}>
         <label className="search-field"><Search size={14} /><Input aria-label={t(`Search ${config.title.toLowerCase()}…`)} placeholder={t(`Search ${config.title.toLowerCase()}…`)} value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} /></label>
-        {config.resource === "assignments" && (
-          <Select aria-label={t("Filter by class")} value={classFilter} onChange={(event) => { setClassFilter(event.target.value); setPage(1); }} className="w-[180px] max-sm:w-full">
+        {(config.resource === "learners" || config.resource === "assignments" || config.resource === "lessons" || config.resource === "sessions") && (
+          <Select aria-label={t("Filter by class")} value={classFilter} onChange={(event) => { setClassFilter(event.target.value); setPage(1); }} className="w-[170px] max-sm:w-full">
             <option value="ALL">{t("All classes")}</option>
-            {(lookups.groups ?? []).map((group) => <option key={String(group.id)} value={String(group.id)}>{String(group.name)}</option>)}
-            <option value="ONE_TO_ONE">{t("One-to-one")}</option>
+            {classOptions.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}
+            {(config.resource === "assignments" || config.resource === "sessions") && <option value="ONE_TO_ONE">{t("One-to-one")}</option>}
+            {(config.resource === "learners" || config.resource === "lessons") && <option value="NO_CLASS">{t("No class")}</option>}
           </Select>
         )}
+        {(config.resource === "groups" || config.resource === "lessons") && (
+          <Select aria-label={t("Filter by grade")} value={gradeFilter} onChange={(event) => { setGradeFilter(event.target.value); setPage(1); }} className="w-[160px] max-sm:w-full">
+            <option value="ALL">{t("All grades")}</option>
+            {gradeOptions.map((grade) => <option key={grade.id} value={grade.id}>{grade.name}</option>)}
+            <option value="NO_GRADE">{t("No grade")}</option>
+          </Select>
+        )}
+        {["learners", "groups", "sessions"].includes(config.resource) && (
+          <Select aria-label={t("Filter by teacher")} value={teacherFilter} onChange={(event) => { setTeacherFilter(event.target.value); setPage(1); }} className="w-[170px] max-sm:w-full">
+            <option value="ALL">{t("All teachers")}</option>
+            {teacherOptions.map((teacher) => <option key={teacher.id} value={teacher.id}>{teacher.name}</option>)}
+            {config.resource !== "sessions" && <option value="UNASSIGNED">{t("Unassigned")}</option>}
+          </Select>
+        )}
+        {["learners", "groups", "lessons"].includes(config.resource) && (
+          <Select aria-label={t("Filter by level")} value={levelFilter} onChange={(event) => { setLevelFilter(event.target.value); setPage(1); }} className="w-[160px] max-sm:w-full">
+            <option value="ALL">{t("All levels")}</option>
+            {levelOptions.map((level) => <option key={level} value={level}>{level}</option>)}
+            <option value="NO_LEVEL">{t("No level")}</option>
+          </Select>
+        )}
+        {config.resource === "grades" && (
+          <Select aria-label={t("Filter by classes")} value={sizeFilter} onChange={(event) => { setSizeFilter(event.target.value); setPage(1); }} className="w-[160px] max-sm:w-full">
+            <option value="ALL">{t("All sizes")}</option>
+            <option value="HAS_CLASSES">{t("Has classes")}</option>
+            <option value="NO_CLASSES">{t("No classes")}</option>
+          </Select>
+        )}
+        {config.resource === "groups" && (
+          <Select aria-label={t("Filter by roster")} value={sizeFilter} onChange={(event) => { setSizeFilter(event.target.value); setPage(1); }} className="w-[160px] max-sm:w-full">
+            <option value="ALL">{t("All rosters")}</option>
+            <option value="HAS_STUDENTS">{t("Has students")}</option>
+            <option value="NO_STUDENTS">{t("No students")}</option>
+          </Select>
+        )}
+        {config.resource === "assignments" && (
+          <Select aria-label={t("Filter by due date")} value={dueFilter} onChange={(event) => { setDueFilter(event.target.value); setPage(1); }} className="w-[160px] max-sm:w-full">
+            <option value="ALL">{t("All due dates")}</option>
+            <option value="OVERDUE">{t("Overdue")}</option>
+            <option value="TODAY">{t("Due today")}</option>
+            <option value="UPCOMING">{t("Upcoming")}</option>
+            <option value="NONE">{t("No due date")}</option>
+          </Select>
+        )}
+        {config.resource === "sessions" && (
+          <Select aria-label={t("Filter by attendance")} value={attendanceFilter} onChange={(event) => { setAttendanceFilter(event.target.value); setPage(1); }} className="w-[165px] max-sm:w-full">
+            <option value="ALL">{t("All attendance")}</option>
+            {["NOT_MARKED", "PRESENT", "LATE", "ABSENT", "EXCUSED"].map((value) => (
+              <option key={value} value={value}>{t(value.replaceAll("_", " ").toLowerCase().replace(/\b\w/g, (letter) => letter.toUpperCase()))}</option>
+            ))}
+          </Select>
+        )}
+        {(config.resource === "notes" || config.resource === "progress") && (
+          <>
+            <Select aria-label={t("Filter by student")} value={studentFilter} onChange={(event) => { setStudentFilter(event.target.value); setPage(1); }} className="w-[170px] max-sm:w-full">
+              <option value="ALL">{t("All students")}</option>
+              {studentOptions.map((student) => <option key={student.id} value={student.id}>{student.name}</option>)}
+            </Select>
+            <Select aria-label={t("Filter by visibility")} value={visibilityFilter} onChange={(event) => { setVisibilityFilter(event.target.value); setPage(1); }} className="w-[160px] max-sm:w-full">
+              <option value="ALL">{t("All visibility")}</option>
+              <option value="SHARED">{t("Shared")}</option>
+              <option value="PRIVATE">{t("Private")}</option>
+            </Select>
+          </>
+        )}
         {statusOptions.length > 0 && (
-          <Select aria-label={t("Filter by status")} value={statusFilter} onChange={(event) => { setStatusFilter(event.target.value); setPage(1); }} className="w-[160px] max-sm:w-full">
+          <Select aria-label={t("Filter by status")} value={statusFilter} onChange={(event) => { setStatusFilter(event.target.value); setPage(1); }} className="w-[155px] max-sm:w-full">
             <option value="ALL">{t("All statuses")}</option>
             {statusOptions.map((status) => <option key={status} value={status}>{t(status.replaceAll("_", " ").toLowerCase().replace(/\b\w/g, (letter) => letter.toUpperCase()))}</option>)}
           </Select>
         )}
-        {(search || statusFilter !== "ALL" || (config.resource === "assignments" && classFilter !== "ALL") || (section === "schedule" && scheduleFilter !== "upcoming")) && (
+        {hasActiveFilters && (
           <div className="filter-chips">
-            {search && <span className="filter-chip">{t("Search: {query}", { query: search })}<Button variant="ghost" size="sm" onClick={() => setSearch("")} aria-label={t("Clear search")}>×</Button></span>}
-            {statusFilter !== "ALL" && <span className="filter-chip">{t("Status: {status}", { status: t(statusFilter.replaceAll("_", " ").toLowerCase()) })}<Button variant="ghost" size="sm" onClick={() => setStatusFilter("ALL")} aria-label={t("Clear status filter")}>×</Button></span>}
-            {config.resource === "assignments" && classFilter !== "ALL" && <span className="filter-chip">{t("Class")}: {classFilter === "ONE_TO_ONE" ? t("One-to-one") : String(lookups.groups?.find((item) => String(item.id) === classFilter)?.name ?? classFilter)}<Button variant="ghost" size="sm" onClick={() => setClassFilter("ALL")} aria-label={t("Clear class filter")}>×</Button></span>}
-            {section === "schedule" && scheduleFilter !== "upcoming" && <span className="filter-chip">{t(scheduleFilter === "today" ? "Filter: today" : "Filter: all sessions")}<Button variant="ghost" size="sm" onClick={() => setScheduleFilter("upcoming")} aria-label={t("Clear filter")}>×</Button></span>}
-            <Button variant="ghost" size="sm" onClick={() => { setSearch(""); setStatusFilter("ALL"); setClassFilter("ALL"); setScheduleFilter("upcoming"); }}>{t("Clear all filters")}</Button>
+            {search && <span className="filter-chip">{t("Search: {query}", { query: search })}<Button variant="ghost" size="sm" onClick={() => { setSearch(""); setPage(1); }} aria-label={t("Clear search")}>×</Button></span>}
+            {classFilter !== "ALL" && <span className="filter-chip">{t("Class")}: {classFilter === "ONE_TO_ONE" ? t("One-to-one") : classFilter === "NO_CLASS" ? t("No class") : (classOptions.find((item) => item.id === classFilter)?.name ?? classFilter)}<Button variant="ghost" size="sm" onClick={() => { setClassFilter("ALL"); setPage(1); }} aria-label={t("Clear class filter")}>×</Button></span>}
+            {gradeFilter !== "ALL" && <span className="filter-chip">{t("Grade")}: {gradeFilter === "NO_GRADE" ? t("No grade") : (gradeOptions.find((item) => item.id === gradeFilter)?.name ?? gradeFilter)}<Button variant="ghost" size="sm" onClick={() => { setGradeFilter("ALL"); setPage(1); }} aria-label={t("Clear grade filter")}>×</Button></span>}
+            {teacherFilter !== "ALL" && <span className="filter-chip">{t("Teacher")}: {teacherFilter === "UNASSIGNED" ? t("Unassigned") : (teacherOptions.find((item) => item.id === teacherFilter)?.name ?? teacherFilter)}<Button variant="ghost" size="sm" onClick={() => { setTeacherFilter("ALL"); setPage(1); }} aria-label={t("Clear teacher filter")}>×</Button></span>}
+            {levelFilter !== "ALL" && <span className="filter-chip">{t("Level")}: {levelFilter === "NO_LEVEL" ? t("No level") : levelFilter}<Button variant="ghost" size="sm" onClick={() => { setLevelFilter("ALL"); setPage(1); }} aria-label={t("Clear level filter")}>×</Button></span>}
+            {sizeFilter !== "ALL" && <span className="filter-chip">{t(sizeFilter === "HAS_CLASSES" ? "Has classes" : sizeFilter === "NO_CLASSES" ? "No classes" : sizeFilter === "HAS_STUDENTS" ? "Has students" : "No students")}<Button variant="ghost" size="sm" onClick={() => { setSizeFilter("ALL"); setPage(1); }} aria-label={t("Clear size filter")}>×</Button></span>}
+            {dueFilter !== "ALL" && <span className="filter-chip">{t("Due")}: {t(dueFilter === "OVERDUE" ? "Overdue" : dueFilter === "TODAY" ? "Due today" : dueFilter === "UPCOMING" ? "Upcoming" : "No due date")}<Button variant="ghost" size="sm" onClick={() => { setDueFilter("ALL"); setPage(1); }} aria-label={t("Clear due filter")}>×</Button></span>}
+            {attendanceFilter !== "ALL" && <span className="filter-chip">{t("Attendance")}: {t(attendanceFilter.replaceAll("_", " ").toLowerCase())}<Button variant="ghost" size="sm" onClick={() => { setAttendanceFilter("ALL"); setPage(1); }} aria-label={t("Clear attendance filter")}>×</Button></span>}
+            {studentFilter !== "ALL" && <span className="filter-chip">{t("Student")}: {studentOptions.find((item) => item.id === studentFilter)?.name ?? studentFilter}<Button variant="ghost" size="sm" onClick={() => { setStudentFilter("ALL"); setPage(1); }} aria-label={t("Clear student filter")}>×</Button></span>}
+            {visibilityFilter !== "ALL" && <span className="filter-chip">{t("Visibility")}: {t(visibilityFilter === "SHARED" ? "Shared" : "Private")}<Button variant="ghost" size="sm" onClick={() => { setVisibilityFilter("ALL"); setPage(1); }} aria-label={t("Clear visibility filter")}>×</Button></span>}
+            {statusFilter !== "ALL" && <span className="filter-chip">{t("Status: {status}", { status: t(statusFilter.replaceAll("_", " ").toLowerCase()) })}<Button variant="ghost" size="sm" onClick={() => { setStatusFilter("ALL"); setPage(1); }} aria-label={t("Clear status filter")}>×</Button></span>}
+            {section === "schedule" && scheduleFilter !== "upcoming" && <span className="filter-chip">{t(scheduleFilter === "today" ? "Filter: today" : "Filter: all sessions")}<Button variant="ghost" size="sm" onClick={() => { setScheduleFilter("upcoming"); setPage(1); }} aria-label={t("Clear filter")}>×</Button></span>}
+            <Button variant="ghost" size="sm" onClick={() => clearFilters(false)}>{t("Clear filters")}</Button>
           </div>
         )}
       </div>
       {selectedIds.length > 0 && (
-        <div className="mx-4 mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/50 px-3 py-2 text-sm">
-          <span><strong>{t("{count} selected", { count: selectedIds.length })}</strong></span>
-          <div className="flex items-center gap-2">
-            <Button type="button" variant="ghost" size="sm" onClick={() => setSelectedIds([])}>{t("Clear selection")}</Button>
-            {manager && <Button type="button" variant="destructive" size="sm" onClick={() => void bulkDelete()}><Trash2 size={13} />{t("Delete selected")}</Button>}
+        <div className="mx-4 mb-3 flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-border bg-muted/50 px-3 py-2 text-sm" role="region" aria-label={t("Bulk actions")}>
+          <div className="flex flex-wrap items-center gap-2">
+            <strong>{t("{count} selected", { count: selectedIds.length })}</strong>
+            {sorted.length > paginated.length && selectedIds.length < sorted.length && (
+              <Button type="button" variant="ghost" size="sm" disabled={bulkBusy} onClick={() => setSelectedIds(sorted.map((row) => String(row.id)))}>
+                {t("Select all {count}", { count: sorted.length })}
+              </Button>
+            )}
+            <Button type="button" variant="ghost" size="sm" disabled={bulkBusy} onClick={() => setSelectedIds([])}>{t("Clear")}</Button>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button type="button" variant="outline" size="sm" disabled={bulkBusy || selectedRows.length === 0} onClick={() => exportCsv(selectedRows)}>
+              <Download size={13} />{t("Export")}
+            </Button>
+            {config.resource === "learners" && (
+              <Button type="button" variant="secondary" size="sm" disabled={bulkBusy} onClick={() => router.push(`/messages?learners=${selectedIds.join(",")}`)}>
+                <MessageSquare size={13} />{t("Message")}
+              </Button>
+            )}
+            {config.resource === "assignments" && (
+              <>
+                {selectedRows.some((row) => row.status !== "COMPLETED") && (
+                  <Button type="button" variant="outline" size="sm" disabled={bulkBusy} onClick={() => void bulkPatch({ status: "COMPLETED", completedAt: new Date().toISOString() })}>
+                    <Check size={13} />{t("Complete")}
+                  </Button>
+                )}
+                {selectedRows.some((row) => row.status === "COMPLETED") && (
+                  <Button type="button" variant="outline" size="sm" disabled={bulkBusy} onClick={() => void bulkPatch({ status: "ASSIGNED", completedAt: null })}>
+                    {t("Reopen")}
+                  </Button>
+                )}
+              </>
+            )}
+            {manager && ["learners", "groups", "grades", "lessons"].includes(config.resource) && (
+              <>
+                {selectedRows.some((row) => row.status !== "ARCHIVED") && (
+                  <Button type="button" variant="outline" size="sm" disabled={bulkBusy} onClick={() => void bulkPatch({ status: "ARCHIVED" })}>
+                    <Archive size={13} />{t("Archive")}
+                  </Button>
+                )}
+                {selectedRows.some((row) => row.status === "ARCHIVED") && (
+                  <Button type="button" variant="outline" size="sm" disabled={bulkBusy} onClick={() => void bulkPatch({ status: "ACTIVE" })}>
+                    <ArchiveRestore size={13} />{t("Restore")}
+                  </Button>
+                )}
+              </>
+            )}
+            {manager && config.resource === "sessions" && (
+              <>
+                {selectedRows.some((row) => row.status !== "COMPLETED") && (
+                  <Button type="button" variant="outline" size="sm" disabled={bulkBusy} onClick={() => void bulkPatch({ status: "COMPLETED" })}>
+                    <Check size={13} />{t("Complete")}
+                  </Button>
+                )}
+                {selectedRows.some((row) => row.status !== "CANCELLED") && (
+                  <Button type="button" variant="outline" size="sm" disabled={bulkBusy} onClick={() => void bulkPatch({ status: "CANCELLED" })}>
+                    {t("Cancel")}
+                  </Button>
+                )}
+              </>
+            )}
+            {manager && config.resource === "learners" && (
+              <>
+                <div className="flex items-center gap-1.5 max-sm:w-full">
+                  <Select aria-label={t("Add selected to class")} value={bulkGroupId} onChange={(event) => setBulkGroupId(event.target.value)} className="h-9 w-[150px] max-sm:flex-1">
+                    <option value="">{t("Class…")}</option>
+                    {classOptions.filter((group) => group.status !== "ARCHIVED").map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}
+                  </Select>
+                  <Button type="button" variant="outline" size="sm" disabled={bulkBusy || !bulkGroupId} onClick={() => void bulkAddToClass()}>{t("Add")}</Button>
+                </div>
+                <div className="flex items-center gap-1.5 max-sm:w-full">
+                  <Select aria-label={t("Assign teacher to selected")} value={bulkTeacherId} onChange={(event) => setBulkTeacherId(event.target.value)} className="h-9 w-[155px] max-sm:flex-1">
+                    <option value="">{t("Teacher…")}</option>
+                    <option value="__UNASSIGNED__">{t("Unassigned")}</option>
+                    {teacherOptions.map((teacher) => <option key={teacher.id} value={teacher.id}>{teacher.name}</option>)}
+                  </Select>
+                  <Button type="button" variant="outline" size="sm" disabled={bulkBusy || !bulkTeacherId} onClick={() => { const next = bulkTeacherId === "__UNASSIGNED__" ? null : bulkTeacherId; setBulkTeacherId(""); void bulkPatch({ assignedTeacherId: next }); }}>{t("Assign")}</Button>
+                </div>
+              </>
+            )}
+            {manager && config.resource === "groups" && (
+              <>
+                <div className="flex items-center gap-1.5 max-sm:w-full">
+                  <Select aria-label={t("Assign teacher to selected")} value={bulkTeacherId} onChange={(event) => setBulkTeacherId(event.target.value)} className="h-9 w-[155px] max-sm:flex-1">
+                    <option value="">{t("Teacher…")}</option>
+                    <option value="__UNASSIGNED__">{t("Unassigned")}</option>
+                    {teacherOptions.map((teacher) => <option key={teacher.id} value={teacher.id}>{teacher.name}</option>)}
+                  </Select>
+                  <Button type="button" variant="outline" size="sm" disabled={bulkBusy || !bulkTeacherId} onClick={() => { const next = bulkTeacherId === "__UNASSIGNED__" ? null : bulkTeacherId; setBulkTeacherId(""); void bulkPatch({ mainTeacherId: next }); }}>{t("Assign")}</Button>
+                </div>
+                <div className="flex items-center gap-1.5 max-sm:w-full">
+                  <Select aria-label={t("Assign grade to selected")} value={bulkGradeId} onChange={(event) => setBulkGradeId(event.target.value)} className="h-9 w-[145px] max-sm:flex-1">
+                    <option value="">{t("Grade…")}</option>
+                    <option value="__NONE__">{t("No grade")}</option>
+                    {gradeOptions.filter((grade) => grade.status !== "ARCHIVED").map((grade) => <option key={grade.id} value={grade.id}>{grade.name}</option>)}
+                  </Select>
+                  <Button type="button" variant="outline" size="sm" disabled={bulkBusy || !bulkGradeId} onClick={() => { const next = bulkGradeId === "__NONE__" ? null : bulkGradeId; setBulkGradeId(""); void bulkPatch({ gradeId: next }); }}>{t("Assign")}</Button>
+                </div>
+              </>
+            )}
+            {manager && (
+              <Button type="button" variant="destructive" size="sm" disabled={bulkBusy} onClick={() => void bulkDelete()}>
+                <Trash2 size={13} />{t("Delete")}
+              </Button>
+            )}
           </div>
         </div>
       )}
@@ -403,17 +849,17 @@ function ResourcePage({ config, role, section }: { config: Config; role: string;
       ) : filtered.length === 0 ? (
         <div className="empty-state">
           <div className="empty-icon"><config.icon size={19} /></div>
-          <div className="empty-title">{search || statusFilter !== "ALL" || rows.length ? t("No matching records") : t(`No ${config.title.toLowerCase()} yet`)}</div>
-          {(search || statusFilter !== "ALL" || rows.length > 0) && <div className="empty-copy">{t("Try another search or filter.")}</div>}
-          {!(search || statusFilter !== "ALL" || rows.length > 0) && canCreate && <Button onClick={() => { setEditing(null); setCreating(true); }}><Plus size={14} /> <span>{t("Add {item}", { item: t(config.singular) })}</span></Button>}
-          {(search || statusFilter !== "ALL" || rows.length > 0) && <Button variant="ghost" onClick={() => { setSearch(""); setStatusFilter("ALL"); setClassFilter("ALL"); setScheduleFilter("all"); }}>{t("Clear filters")}</Button>}
+          <div className="empty-title">{hasActiveFilters || rows.length ? t("No matching records") : t(`No ${config.title.toLowerCase()} yet`)}</div>
+          {(hasActiveFilters || rows.length > 0) && <div className="empty-copy">{t("Try another search or filter.")}</div>}
+          {!(hasActiveFilters || rows.length > 0) && canCreate && <Button onClick={() => { setEditing(null); setCreating(true); }}><Plus size={14} /> <span>{t("Add {item}", { item: t(config.singular) })}</span></Button>}
+          {(hasActiveFilters || rows.length > 0) && <Button variant="ghost" onClick={() => clearFilters(true)}>{t("Clear filters")}</Button>}
         </div>
       ) : (
         <>
           <div className="table-wrap resource-table-wrap"><Table>
             <TableHeader>
               <tr>
-                {manager && <TableHead className="w-10"><Checkbox aria-label={t("Select all rows")} checked={paginated.length > 0 && paginated.every((row) => selectedIds.includes(String(row.id)))} onCheckedChange={(checked) => setSelectedIds(checked ? paginated.map((row) => String(row.id)) : [])} /></TableHead>}
+                <TableHead className="w-10"><Checkbox aria-label={t("Select all rows")} checked={paginated.length > 0 && paginated.every((row) => selectedIds.includes(String(row.id)))} onCheckedChange={(checked) => setSelectedIds(checked ? paginated.map((row) => String(row.id)) : [])} /></TableHead>
                 {visibleColumns.map((column) => {
                   const active = sortKey === column.key;
                   return (
@@ -429,7 +875,7 @@ function ResourcePage({ config, role, section }: { config: Config; role: string;
               </tr>
             </TableHeader>
             <TableBody>{paginated.map((row) => <TableRow key={String(row.id)}>
-              {manager && <TableCell><Checkbox aria-label={t("Select row")} checked={selectedIds.includes(String(row.id))} onCheckedChange={(checked) => setSelectedIds((current) => checked ? [...current, String(row.id)] : current.filter((id) => id !== String(row.id)))} /></TableCell>}
+              <TableCell><Checkbox aria-label={t("Select row")} checked={selectedIds.includes(String(row.id))} onCheckedChange={(checked) => setSelectedIds((current) => checked ? [...current, String(row.id)] : current.filter((id) => id !== String(row.id)))} /></TableCell>
               {visibleColumns.map((column, index) => <TableCell key={column.key}>
                 {index === 0 && (config.resource === "learners" || config.resource === "groups" || config.resource === "grades") ? (
                   <div className="person-cell"><div className="person-avatar">{initials(valueAt(row, column.key, language, t))}</div><div><div className="person-name">{config.resource === "learners" ? <Link className="text-link" href={`/students/${row.id}`}>{valueAt(row, column.key, language, t)}</Link> : config.resource === "groups" ? <Link className="text-link" href={`/classes/${row.id}`}>{valueAt(row, column.key, language, t)}</Link> : <Link className="text-link" href={`/grades/${row.id}`}>{valueAt(row, column.key, language, t)}</Link>}</div><div className="person-sub">{config.resource === "learners" ? valueAt(row, "email", language, t) : config.resource === "grades" ? (rowCount(row, "classes") ? t("{count} classes", { count: rowCount(row, "classes") }) : t("No classes yet")) : rowCount(row, "learners") ? t(rowCount(row, "learners") === 1 ? "{count} student" : "{count} students", { count: rowCount(row, "learners") }) : t("No students yet")}</div></div></div>
@@ -463,7 +909,7 @@ function ResourcePage({ config, role, section }: { config: Config; role: string;
               const badgeKey = ["attendance", "status"].find((key) => visibleColumns.some((column) => column.key === key) && row[key]);
               return <article className="mobile-record" key={String(row.id)}>
                 <div className="mobile-record-head">
-                  {manager && <Checkbox aria-label={t("Select row")} checked={selectedIds.includes(String(row.id))} onCheckedChange={(checked) => setSelectedIds((current) => checked ? [...current, String(row.id)] : current.filter((id) => id !== String(row.id)))} />}
+                  <Checkbox aria-label={t("Select row")} checked={selectedIds.includes(String(row.id))} onCheckedChange={(checked) => setSelectedIds((current) => checked ? [...current, String(row.id)] : current.filter((id) => id !== String(row.id)))} />
                   {isPerson ? <div className="person-avatar">{initials(primary)}</div> : <div className="record-icon" aria-hidden="true"><ResourceIcon size={16} /></div>}
                   <div className="mobile-record-copy">
                     {href ? <Link className="mobile-record-title" href={href}>{primary}</Link> : <button type="button" className="mobile-record-title" onClick={() => setViewing(row)}>{primary}</button>}
@@ -504,7 +950,7 @@ function ResourcePage({ config, role, section }: { config: Config; role: string;
     )}
     {rosterGroup && <GroupRosterDialog group={rosterGroup} onClose={() => setRosterGroup(null)} onChanged={() => void load()} />}
     {creating && <RecordModal config={editorConfig} row={editing} lookups={lookups} onClose={() => setCreating(false)} onSaved={async () => { setCreating(false); await load(); setToast("saved"); setTimeout(() => setToast(null), TOAST_DELAY_MS); }} />}
-    {toast && <div className="toast" role="status">{t(toast === "deleted" ? "{item} deleted." : "{item} saved.", { item: t(config.singular) })}</div>}
+    {toast && <div className="toast" role="status">{t(toast === "deleted" ? "{item} deleted." : toast === "updated" ? "Changes saved." : "{item} saved.", { item: t(config.singular) })}</div>}
   </main>;
 }
 
