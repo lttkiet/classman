@@ -12,7 +12,7 @@ class WorkspaceError extends Error {
 function fixture(member = true) {
   const user = { id: "staff", email: "staff@example.test" };
   let membership: object | null = member ? { id: "membership", userId: user.id, role: "MANAGER", user } : null;
-  let invitations = ["first", "second"].map((token) => ({ id: token, tokenHash: createHash("sha256").update(token).digest("hex"), email: user.email, centerId: "center", role: "MANAGER", acceptedAt: null as Date | null, expiresAt: new Date(Date.now() + 86400000) }));
+  let invitations = ["first", "second"].map((token) => ({ id: token, tokenHash: createHash("sha256").update(token).digest("hex"), email: user.email, centerId: "center", role: "MANAGER", acceptedAt: null as Date | null, revokedAt: null as Date | null, expiresAt: new Date(Date.now() + 86400000) }));
   const db = {
     membership: {
       findFirst: async () => membership,
@@ -23,7 +23,10 @@ function fixture(member = true) {
     },
     auditEvent: { create: async ({ data }: { data: object }) => data },
     invitation: {
-      findFirst: async ({ where }: { where: { tokenHash: string } }) => invitations.find((item) => item.tokenHash === where.tokenHash && !item.acceptedAt) ?? null,
+      findFirst: async ({ where }: { where: { tokenHash?: string; id?: string } }) => invitations.find((item) =>
+        (where.tokenHash ? item.tokenHash === where.tokenHash : item.id === where.id)
+        && !item.acceptedAt
+        && !item.revokedAt) ?? null,
       deleteMany: async ({ where }: { where: { centerId: string; email: { equals: string; mode: string }; acceptedAt: null } }) => {
         assert.equal(where.acceptedAt, null);
         assert.equal(where.email.mode, "insensitive");
@@ -36,6 +39,7 @@ function fixture(member = true) {
         return { count: 1 };
       },
     },
+    async $executeRaw() { return 1; },
     async $transaction<T>(callback: (tx: object) => Promise<T>): Promise<T> {
       const previous = structuredClone({ membership, invitations });
       try { return await callback(db); } catch (error) {

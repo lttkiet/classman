@@ -42,11 +42,11 @@ export async function PATCH(request: Request, { params }: RouteContext) {
     await recordAudit({ centerId: ctx.center.id, actorId: ctx.user.id, entityType: "ParentContact", entityId: id, action: "parent_contact.updated", before: { name: contact.name, email: contact.email, phone: contact.phone, isPrimary: contact.isPrimary } });
     return NextResponse.json({ data: updated });
   } catch (error) {
-    return jsonError(error);
+    return jsonError(error, request);
   }
 }
 
-export async function DELETE(_request: Request, { params }: RouteContext) {
+export async function DELETE(request: Request, { params }: RouteContext) {
   try {
     const ctx = await requireWorkspace();
     const { id } = await params;
@@ -55,6 +55,6 @@ export async function DELETE(_request: Request, { params }: RouteContext) {
     await recordAudit({ centerId: ctx.center.id, actorId: ctx.user.id, entityType: "ParentContact", entityId: id, action: "parent_contact.deleted", before: { name: contact.name, email: contact.email } });
     return new NextResponse(null, { status: 204 });
   } catch (error) {
-    return jsonError(error);
+    return jsonError(error, request);
   }
 }

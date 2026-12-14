@@ -1,6 +1,7 @@
 import { AttendanceStatus, Prisma } from "@prisma/client";
 import { z } from "zod";
 import { db } from "@/lib/db";
+import { advisoryXactLock } from "@/lib/db-lock";
 import { WorkspaceContext, WorkspaceError } from "@/lib/workspace";
 import { isManager } from "@/lib/access";
 import { recordAudit } from "@/lib/audit";
@@ -96,8 +97,16 @@ async function applyEffect(
       orderBy: { createdAt: "asc" },
     });
     if (available) {
-      const updated = await tx.creditEntry.update({ where: { id: available.id }, data: { remaining: { decrement: 1 } } });
-      creditEntryId = updated.id;
+      const decremented = await tx.creditEntry.updateMany({
+        where: { id: available.id, remaining: { gt: 0 } },
+        data: { remaining: { decrement: 1 } },
+      });
+      if (decremented.count > 0) {
+        creditEntryId = available.id;
+      } else {
+        code = "NO_CREDITS";
+        delta = 0;
+      }
     } else {
       code = "NO_CREDITS";
       delta = 0;
@@ -115,7 +124,12 @@ async function applyEffect(
   return { effectStatus, feeEffect: label, feeDelta: delta, creditEntryId, enrolmentId: enrolment?.id ?? null };
 }
 
-export async function saveAttendance(ctx: WorkspaceContext, sessionId: string, input: unknown) {
+export async function saveAttendance(
+  ctx: WorkspaceContext,
+  sessionId: string,
+  input: unknown,
+  existingTx?: Prisma.TransactionClient,
+) {
   const parsed = saveAttendanceSchema.safeParse(input);
   if (!parsed.success) throw new WorkspaceError(parsed.error.issues[0]?.message ?? "Invalid attendance.", 422);
   const session = await db.teachingSession.findFirst({
@@ -132,17 +146,30 @@ export async function saveAttendance(ctx: WorkspaceContext, sessionId: string, i
     if (!anyReason) throw new WorkspaceError("Completed sessions can only be corrected with a reason.", 422);
   }
 
-  return db.$transaction(async (tx) => {
+  const run = async (tx: Prisma.TransactionClient) => {
+    await advisoryXactLock(tx, `session:${ctx.center.id}:${sessionId}`);
+    const lockedLearnerIds = [...new Set(parsed.data.entries.map((entry) => entry.learnerId))].sort();
+    for (const learnerId of lockedLearnerIds) {
+      await advisoryXactLock(tx, `credits:learner:${ctx.center.id}:${learnerId}`);
+    }
+
+    const freshSession = await tx.teachingSession.findFirst({
+      where: { id: sessionId, centerId: ctx.center.id },
+      include: { participants: true },
+    });
+    if (!freshSession) throw new WorkspaceError("Session not found.", 404);
+    if (freshSession.status === "CANCELLED") throw new WorkspaceError("This session is cancelled.", 409);
+
     const saved = [];
     for (const entry of parsed.data.entries) {
-      const participant = session.participants.find((item) => item.learnerId === entry.learnerId);
+      const participant = freshSession.participants.find((item) => item.learnerId === entry.learnerId);
       if (!participant) throw new WorkspaceError("A student in the attendance list is not part of this session.", 422);
       const before = {
         attendance: participant.attendance,
         feeEffect: participant.feeEffect,
         feeDelta: participant.feeDelta,
       };
-      const effect = await applyEffect(tx, ctx, participant, session, entry, parsed.data.centreCancelled ?? false);
+      const effect = await applyEffect(tx, ctx, participant, freshSession, entry, parsed.data.centreCancelled ?? false);
       const updated = await tx.sessionParticipant.update({
         where: { id: participant.id },
         data: {
@@ -175,13 +202,15 @@ export async function saveAttendance(ctx: WorkspaceContext, sessionId: string, i
       await tx.teachingSession.update({ where: { id: session.id }, data: { completedAt: null } });
     }
     return saved;
-  });
+  };
+  return existingTx ? run(existingTx) : db.$transaction(run);
 }
 
 export async function attendancePreview(ctx: WorkspaceContext, sessionId: string) {
   const session = await db.teachingSession.findFirst({
     where: { id: sessionId, centerId: ctx.center.id },
     include: {
+      covers: true,
       participants: {
         include: {
           learner: {
@@ -195,6 +224,8 @@ export async function attendancePreview(ctx: WorkspaceContext, sessionId: string
     },
   });
   if (!session) throw new WorkspaceError("Session not found.", 404);
+  const canMark = isManager(ctx.membership.role) || session.teacherId === ctx.user.id || session.covers.some((cover) => cover.teacherId === ctx.user.id);
+  if (!canMark) throw new WorkspaceError("Only the session teacher, a substitute, or a manager can view attendance.", 403);
   return session.participants.map((participant) => {
     const enrolment = participant.learner.enrolments.find((item) => !session.groupId || item.groupId === session.groupId) ?? participant.learner.enrolments[0];
     const hasPackage = enrolment?.tuitionPlan?.type === "PACKAGE";

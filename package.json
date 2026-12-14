@@ -10,6 +10,8 @@
     "start": "next start",
     "lint": "eslint .",
     "test": "node --experimental-strip-types --test tests/*.test.ts",
+    "api:lint": "redocly lint openapi.yaml",
+    "api:check": "npm run api:lint && node --experimental-strip-types --test tests/openapi.test.ts",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate dev",
     "db:deploy": "prisma migrate deploy",
@@ -52,6 +54,7 @@
     "zod": "^4.0.0"
   },
   "devDependencies": {
+    "@redocly/cli": "^2.91.0",
     "@types/node": "^24.0.0",
     "@types/nodemailer": "^6.4.0",
     "@types/qrcode": "^1.5.6",
@@ -63,7 +66,8 @@
     "eslint": "^9.0.0",
     "eslint-config-next": "^16.0.0",
     "prisma": "^7.10.1",
-    "typescript": "^5.9.0"
+    "typescript": "^5.9.0",
+    "yaml": "^2.9.1"
   },
   "overrides": {
     "deepmerge-ts": "^8.0.0",

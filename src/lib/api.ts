@@ -1,11 +1,13 @@
 import { CenterRole } from "@prisma/client";
 import { db } from "@/lib/db";
 import { recordAudit } from "@/lib/audit";
+import { validationError } from "@/lib/http";
 import { WorkspaceContext, WorkspaceError } from "@/lib/workspace";
 import { canCreateResource, canDeleteResource, canManageClass, canSeeAllCenterRecords, canUpdateResource, isManager } from "@/lib/access";
 import { learnerAccessWhere, groupAccessWhere } from "@/lib/access-scope";
 import { ResourceName, resourceSchemas } from "@/lib/validation";
-import { hasValidSessionWindow, teacherCompletionUpdate } from "@/lib/scope-rules";
+import { canTransitionSession, hasValidSessionWindow, teacherCompletionUpdate } from "@/lib/scope-rules";
+import { paginated, parsePagination, readDateParam, readEnumParam, readStringParam } from "@/lib/pagination";
 
 type Filter = Record<string, unknown>;
 type Delegate = {
@@ -14,6 +16,7 @@ type Delegate = {
   create(args: Filter): Promise<unknown>;
   update(args: Filter): Promise<unknown>;
   delete(args: Filter): Promise<unknown>;
+  count(args: Filter): Promise<number>;
 };
 
 const delegates: Record<ResourceName, Delegate> = {
@@ -66,9 +69,110 @@ function teacherScope(resource: ResourceName, userId: string): Filter {
   }
 }
 
-export async function listResource(ctx: WorkspaceContext, resource: ResourceName) {
-  const where: Filter = { centerId: ctx.center.id };
-  if (!canSeeAllCenterRecords(ctx.membership.role)) Object.assign(where, teacherScope(resource, ctx.user.id));
+const recordStatuses = ["ACTIVE", "ARCHIVED"] as const;
+const sessionStatuses = ["SCHEDULED", "COMPLETED", "CANCELLED"] as const;
+const assignmentStatuses = ["ASSIGNED", "COMPLETED", "NEEDS_REVIEW"] as const;
+const visibilityValues = ["PRIVATE", "SHARED"] as const;
+
+function resourceFilters(resource: ResourceName, request: Request | undefined): Filter[] {
+  const filters: Filter[] = [];
+  const q = readStringParam(request, "q", 80);
+  const addSearch = (...fields: string[]) => {
+    if (!q) return;
+    filters.push({
+      OR: fields.map((field) => ({ [field]: { contains: q, mode: "insensitive" } })),
+    });
+  };
+  const addEnum = (field: string, allowed: readonly string[]) => {
+    const value = readEnumParam(request, field, allowed);
+    if (value) filters.push({ [field]: value });
+  };
+  const addString = (field: string, maxLength = 120) => {
+    const value = readStringParam(request, field, maxLength);
+    if (value) filters.push({ [field]: value });
+  };
+  switch (resource) {
+    case "grades":
+      addSearch("name", "description");
+      addEnum("status", recordStatuses);
+      break;
+    case "learners":
+      addSearch("name", "email", "phone");
+      addEnum("status", recordStatuses);
+      addString("assignedTeacherId");
+      {
+        const groupId = readStringParam(request, "groupId", 80);
+        if (groupId) {
+          filters.push({
+            OR: [
+              { groupLinks: { some: { groupId } } },
+              { enrolments: { some: { groupId, status: "ACTIVE" } } },
+            ],
+          });
+        }
+      }
+      break;
+    case "groups":
+      addSearch("name", "subject", "level");
+      addEnum("status", recordStatuses);
+      addString("gradeId");
+      addString("mainTeacherId");
+      break;
+    case "sessions":
+      addSearch("title", "location");
+      addEnum("status", sessionStatuses);
+      addString("teacherId");
+      addString("groupId");
+      {
+        const from = readDateParam(request, "from");
+        const to = readDateParam(request, "to");
+        if (from) filters.push({ startsAt: { gte: from } });
+        if (to) filters.push({ startsAt: { lte: to } });
+        const learnerId = readStringParam(request, "learnerId", 80);
+        if (learnerId) filters.push({ OR: [{ learnerId }, { participants: { some: { learnerId } } }] });
+      }
+      break;
+    case "lessons":
+      addSearch("title", "subject", "content");
+      addEnum("status", recordStatuses);
+      addString("gradeId");
+      addString("groupId");
+      break;
+    case "notes":
+      addSearch("title", "content");
+      addString("learnerId");
+      addString("sessionId");
+      addString("teacherId");
+      addEnum("visibility", visibilityValues);
+      break;
+    case "progress":
+      addSearch("subject", "metric", "note");
+      addString("learnerId");
+      addString("sessionId");
+      addString("teacherId");
+      addEnum("visibility", visibilityValues);
+      break;
+    case "assignments":
+      addSearch("title", "description");
+      addEnum("status", assignmentStatuses);
+      addString("learnerId");
+      addString("groupId");
+      break;
+  }
+  return filters;
+}
+
+export async function listResource(
+  ctx: WorkspaceContext,
+  resource: ResourceName,
+  request?: Request,
+) {
+  const filters = resourceFilters(resource, request);
+  if (!canSeeAllCenterRecords(ctx.membership.role)) filters.push(teacherScope(resource, ctx.user.id));
+  const where: Filter = {
+    centerId: ctx.center.id,
+    ...(filters.length ? { AND: filters } : {}),
+  };
 
   let include: Record<string, unknown> | undefined = undefined;
 
@@ -131,8 +235,18 @@ export async function listResource(ctx: WorkspaceContext, resource: ResourceName
   }
 
   const orderBy = resource === "sessions" ? { startsAt: "asc" } : { createdAt: "desc" };
-
-  return delegates[resource].findMany({ where, orderBy, include });
+  const pagination = parsePagination(request, { defaultPageSize: 100, maxPageSize: 200 });
+  const [rows, total] = await Promise.all([
+    delegates[resource].findMany({
+      where,
+      orderBy,
+      include,
+      skip: pagination.skip,
+      take: pagination.take,
+    }),
+    delegates[resource].count({ where }),
+  ]);
+  return paginated(rows, total, pagination);
 }
 
 export async function createResource(ctx: WorkspaceContext, resource: ResourceName, input: unknown) {
@@ -140,7 +254,7 @@ export async function createResource(ctx: WorkspaceContext, resource: ResourceNa
     throw new WorkspaceError("You do not have permission to create this record.", 403);
   }
   const parsed = resourceSchemas[resource].safeParse(input);
-  if (!parsed.success) throw new WorkspaceError(parsed.error.issues[0]?.message ?? "Invalid input.", 422);
+  if (!parsed.success) throw validationError(parsed.error.issues);
   const data = { ...parsed.data } as Record<string, unknown>;
 
   if (resource === "sessions" && !hasValidSessionWindow(data.startsAt, data.endsAt)) {
@@ -198,8 +312,28 @@ export async function createResource(ctx: WorkspaceContext, resource: ResourceNa
       selectedIds.push(...members.map((member) => member.learnerId));
     }
     for (const learnerId of selectedIds) await requireAnyLearner(ctx, learnerId);
+    if (data.makeUpForId) {
+      const missed = await db.teachingSession.findFirst({
+        where: { id: String(data.makeUpForId), centerId: ctx.center.id },
+        select: { id: true },
+      });
+      if (!missed) throw new WorkspaceError("Referenced missed session not found in this center.", 404);
+    }
     delete data.learnerIds;
-    return db.teachingSession.create({
+    const startsAt = new Date(String(data.startsAt));
+    const endsAt = new Date(String(data.endsAt));
+    const overlap = await db.teachingSession.count({
+      where: {
+        centerId: ctx.center.id,
+        teacherId,
+        status: { not: "CANCELLED" },
+        startsAt: { lt: endsAt },
+        endsAt: { gt: startsAt },
+      },
+    });
+    if (overlap > 0) throw new WorkspaceError("This teacher already has an overlapping session.", 409);
+
+    const created = await db.teachingSession.create({
       data: {
         ...data,
         centerId: ctx.center.id,
@@ -207,6 +341,15 @@ export async function createResource(ctx: WorkspaceContext, resource: ResourceNa
       } as never,
       include: { participants: { include: { learner: true } }, covers: true },
     });
+    await recordAudit({
+      centerId: ctx.center.id,
+      actorId: ctx.user.id,
+      entityType: "TeachingSession",
+      entityId: created.id,
+      action: "session.created",
+      after: { title: created.title, startsAt: created.startsAt, endsAt: created.endsAt, teacherId, participants: selectedIds.length },
+    });
+    return created;
   }
 
   if (resource === "notes" || resource === "progress") {
@@ -264,7 +407,7 @@ export async function updateResource(ctx: WorkspaceContext, resource: ResourceNa
   if (resource === "grades" && ctx.membership.role === "TEACHER") throw new WorkspaceError("Managers are required to update grades.", 403);
 
   const parsed = resourceSchemas[resource].partial().safeParse(input);
-  if (!parsed.success) throw new WorkspaceError(parsed.error.issues[0]?.message ?? "Invalid input.", 422);
+  if (!parsed.success) throw validationError(parsed.error.issues);
   const data = { ...parsed.data } as Record<string, unknown>;
   delete data.centerId;
 
@@ -294,6 +437,9 @@ export async function updateResource(ctx: WorkspaceContext, resource: ResourceNa
     }
     if (!hasValidSessionWindow(data.startsAt ?? current.startsAt, data.endsAt ?? current.endsAt)) {
       throw new WorkspaceError("End time must be after start time.", 422);
+    }
+    if (data.status && !canTransitionSession(String(current.status), String(data.status))) {
+      throw new WorkspaceError("This session has already been completed or cancelled and cannot change state.", 409);
     }
     if (ctx.membership.role === "TEACHER") {
       delete data.teacherId;
@@ -430,21 +576,6 @@ async function requireGroup(ctx: WorkspaceContext, groupId: string) {
 
 function scopeFor(ctx: WorkspaceContext, resource: ResourceName): Filter {
   return ctx.membership.role === "TEACHER" ? teacherScope(resource, ctx.user.id) : {};
-}
-
-const resourceAliases: Record<string, ResourceName> = {
-  students: "learners",
-  classes: "groups",
-  homework: "assignments",
-};
-
-export function resolveResourceName(value: string): ResourceName | null {
-  if (Object.hasOwn(resourceSchemas, value)) return value as ResourceName;
-  return resourceAliases[value] ?? null;
-}
-
-export function isResourceName(value: string): value is ResourceName {
-  return Object.hasOwn(resourceSchemas, value);
 }
 
 export async function updateCenterRole(ctx: WorkspaceContext, userId: string, role: CenterRole) {

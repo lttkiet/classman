@@ -18,7 +18,7 @@ const defaultPrefs = {
   announcements: true,
 };
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
     const ctx = await requireWorkspace();
     const user = await db.user.findUnique({
@@ -28,7 +28,7 @@ export async function GET() {
     const stored = (user?.notificationPreferences ?? {}) as Partial<typeof defaultPrefs>;
     return NextResponse.json({ data: { ...defaultPrefs, ...stored } });
   } catch (error) {
-    return jsonError(error);
+    return jsonError(error, request);
   }
 }
 
@@ -52,6 +52,6 @@ export async function PATCH(request: Request) {
     });
     return NextResponse.json({ data: next });
   } catch (error) {
-    return jsonError(error);
+    return jsonError(error, request);
   }
 }

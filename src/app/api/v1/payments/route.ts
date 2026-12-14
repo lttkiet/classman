@@ -1,15 +1,29 @@
 import { NextResponse } from "next/server";
-import { recordPayment } from "@/lib/fees";
+import sanitize from "sanitize-filename";
+import { listPayments, recordPayment } from "@/lib/fees";
 import { jsonError, readJson } from "@/lib/http";
+import { hashRequest, hashUpload, withIdempotency } from "@/lib/idempotency";
+import { ALLOWED_IMAGE_TYPES, validateUpload } from "@/lib/upload";
 import { requireWorkspace, WorkspaceError } from "@/lib/workspace";
 
-const ALLOWED_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 const MAX_PROOF_BYTES = 5 * 1024 * 1024;
+
+export async function GET(request: Request) {
+  try {
+    return NextResponse.json(await listPayments(await requireWorkspace(), request));
+  } catch (error) {
+    return jsonError(error, request);
+  }
+}
 
 export async function POST(request: Request) {
   try {
     const ctx = await requireWorkspace();
     const contentType = request.headers.get("content-type") ?? "";
+    let payload: unknown;
+    let proof: { fileName: string; contentType: string; data: Uint8Array } | undefined;
+    let hashSource: unknown;
+
     if (contentType.includes("multipart/form-data")) {
       const formData = await request.formData();
       const rawAllocations = formData.get("allocations");
@@ -21,7 +35,7 @@ export async function POST(request: Request) {
           throw new WorkspaceError("Invalid payment allocations.", 422);
         }
       }
-      const payload = {
+      payload = {
         learnerId: String(formData.get("learnerId") ?? ""),
         amount: Number(formData.get("amount")),
         method: String(formData.get("method") ?? ""),
@@ -30,27 +44,41 @@ export async function POST(request: Request) {
         allocations,
       };
       const file = formData.get("proof");
-      let proof: { fileName: string; contentType: string; data: Uint8Array } | undefined;
       if (file instanceof File && file.size > 0) {
-        if (!ALLOWED_IMAGE_TYPES.has(file.type)) {
-          throw new WorkspaceError("Payment proof must be a PNG, JPEG, WebP, or GIF image.", 422);
-        }
-        if (file.size > MAX_PROOF_BYTES) {
-          throw new WorkspaceError("Payment proof image must be 5 MB or smaller.", 422);
-        }
+        const validated = await validateUpload(file, {
+          allowed: ALLOWED_IMAGE_TYPES,
+          maxBytes: MAX_PROOF_BYTES,
+          label: "payment proof",
+        });
         proof = {
-          fileName: file.name || "payment-proof",
-          contentType: file.type,
-          data: new Uint8Array(await file.arrayBuffer()),
+          fileName: (sanitize(validated.fileName) || "payment-proof").slice(0, 240),
+          contentType: validated.contentType,
+          data: validated.data,
         };
       }
-      const result = await recordPayment(ctx, payload, proof);
-      return NextResponse.json({ data: result }, { status: 201 });
+      hashSource = { payload, proof: proof ? hashUpload(proof) : null };
+    } else if (contentType.includes("application/json") || !contentType) {
+      payload = await readJson(request);
+      hashSource = payload;
+    } else {
+      throw new WorkspaceError("Use JSON or multipart form data.", 415);
     }
 
-    const result = await recordPayment(ctx, await readJson(request));
-    return NextResponse.json({ data: result }, { status: 201 });
+    const result = await withIdempotency(
+      ctx,
+      request,
+      "payments.create",
+      hashRequest(hashSource),
+      async (tx) => {
+        const data = await recordPayment(ctx, payload, proof, tx);
+        return { status: 201, body: { data } };
+      },
+    );
+    return NextResponse.json(result.body, {
+      status: result.status,
+      headers: result.replayed ? { "Idempotency-Replayed": "true" } : undefined,
+    });
   } catch (error) {
-    return jsonError(error);
+    return jsonError(error, request);
   }
 }

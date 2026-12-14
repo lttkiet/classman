@@ -14,11 +14,11 @@ export async function PATCH(request: Request, { params }: RouteContext) {
     const { id } = await params;
     return NextResponse.json({ data: await updateSchedulePattern(await requireWorkspace(), id, await readJson(request)) });
   } catch (error) {
-    return jsonError(error);
+    return jsonError(error, request);
   }
 }
 
-export async function DELETE(_request: Request, { params }: RouteContext) {
+export async function DELETE(request: Request, { params }: RouteContext) {
   try {
     const ctx = await requireWorkspace();
     const { id } = await params;
@@ -30,6 +30,6 @@ export async function DELETE(_request: Request, { params }: RouteContext) {
     await recordAudit({ centerId: ctx.center.id, actorId: ctx.user.id, entityType: "SchedulePattern", entityId: id, action: "schedule.ended" });
     return new NextResponse(null, { status: 204 });
   } catch (error) {
-    return jsonError(error);
+    return jsonError(error, request);
   }
 }

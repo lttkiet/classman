@@ -6,7 +6,7 @@ import { requireWorkspace, WorkspaceError } from "@/lib/workspace";
 
 type RouteContext = { params: Promise<{ id: string }> };
 
-export async function GET(_request: Request, { params }: RouteContext) {
+export async function GET(request: Request, { params }: RouteContext) {
   try {
     const ctx = await requireWorkspace();
     const { id } = await params;
@@ -30,6 +30,6 @@ export async function GET(_request: Request, { params }: RouteContext) {
       },
     });
   } catch (error) {
-    return jsonError(error);
+    return jsonError(error, request);
   }
 }

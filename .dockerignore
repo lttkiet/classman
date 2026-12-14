@@ -3,7 +3,8 @@ node_modules/
 out/
 build/
 .env
-.env.local
+.env.*
+!.env.example
 .git/
 .gitignore
 Dockerfile
@@ -11,6 +12,9 @@ Dockerfile
 docker-compose.yml
 README.md
 pr_description.txt
+tests/
+.playwright-mcp/
+cache/
 coverage/
 *.tsbuildinfo
 .prisma/

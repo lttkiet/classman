@@ -50,7 +50,7 @@ export async function PATCH(request: Request, { params }: RouteContext) {
     });
     return NextResponse.json({ data: updated });
   } catch (error) {
-    return jsonError(error);
+    return jsonError(error, request);
   }
 }
 
@@ -91,6 +91,6 @@ export async function DELETE(request: Request, { params }: RouteContext) {
     });
     return new NextResponse(null, { status: 204 });
   } catch (error) {
-    return jsonError(error);
+    return jsonError(error, request);
   }
 }

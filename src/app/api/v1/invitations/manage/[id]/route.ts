@@ -4,7 +4,7 @@ import { assertCanManage } from "@/lib/api";
 import { db } from "@/lib/db";
 import { sendEmail } from "@/lib/email";
 import { jsonError, readJson } from "@/lib/http";
-import { requireWorkspace } from "@/lib/workspace";
+import { requireWorkspace, WorkspaceError } from "@/lib/workspace";
 import { z } from "zod";
 
 type RouteContext = { params: Promise<{ id: string }> };
@@ -16,10 +16,10 @@ export async function PATCH(request: Request, { params }: RouteContext) {
     await assertCanManage(ctx);
     const { id } = await params;
     const parsed = actionSchema.safeParse(await readJson(request));
-    if (!parsed.success) return NextResponse.json({ error: "Choose resend or revoke." }, { status: 422 });
+    if (!parsed.success) throw new WorkspaceError("Choose resend or revoke.", 422);
     const invitation = await db.invitation.findFirst({ where: { id, centerId: ctx.center.id } });
-    if (!invitation) return NextResponse.json({ error: "Invitation not found." }, { status: 404 });
-    if (invitation.acceptedAt) return NextResponse.json({ error: "This invitation has already been accepted." }, { status: 409 });
+    if (!invitation) throw new WorkspaceError("Invitation not found.", 404);
+    if (invitation.acceptedAt) throw new WorkspaceError("This invitation has already been accepted.", 409);
     if (parsed.data.action === "revoke") {
       const updated = await db.invitation.update({ where: { id }, data: { revokedAt: new Date() } });
       return NextResponse.json({ data: { id: updated.id, status: "REVOKED" } });
@@ -43,6 +43,6 @@ export async function PATCH(request: Request, { params }: RouteContext) {
     }
     return NextResponse.json({ data: { id: updated.id, status: "PENDING", inviteUrl, emailSent } });
   } catch (error) {
-    return jsonError(error);
+    return jsonError(error, request);
   }
 }

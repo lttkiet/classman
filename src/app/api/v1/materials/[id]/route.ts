@@ -7,7 +7,7 @@ import { requireWorkspace, WorkspaceError } from "@/lib/workspace";
 
 type RouteContext = { params: Promise<{ id: string }> };
 
-export async function DELETE(_request: Request, { params }: RouteContext) {
+export async function DELETE(request: Request, { params }: RouteContext) {
   try {
     const ctx = await requireWorkspace();
     const { id } = await params;
@@ -20,6 +20,6 @@ export async function DELETE(_request: Request, { params }: RouteContext) {
     await recordAudit({ centerId: ctx.center.id, actorId: ctx.user.id, entityType: "Material", entityId: id, action: "material.deleted", before: { title: material.title } });
     return new NextResponse(null, { status: 204 });
   } catch (error) {
-    return jsonError(error);
+    return jsonError(error, request);
   }
 }

@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { db } from "@/lib/db";
+import { advisoryXactLock } from "@/lib/db-lock";
 import { WorkspaceContext, WorkspaceError } from "@/lib/workspace";
 import { recordAudit } from "@/lib/audit";
 import { schedulePatternSchema } from "@/lib/validation";
@@ -37,70 +38,105 @@ function weekdayOf(date: Date, timeZone: string) {
     : ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].indexOf(name.slice(0, 3));
 }
 
-export async function generateLessons(ctx: WorkspaceContext, patternId: string) {
-  const pattern = await db.schedulePattern.findFirst({
-    where: { id: patternId, centerId: ctx.center.id },
-    include: {
-      group: { select: { id: true, name: true, subject: true, mainTeacherId: true, status: true } },
-      exceptions: true,
-    },
-  });
-  if (!pattern) throw new WorkspaceError("Schedule pattern not found.", 404);
-  if (!pattern.active || pattern.group.status !== "ACTIVE") throw new WorkspaceError("This class cannot receive new lessons.", 409);
-  const teacherId = pattern.group.mainTeacherId;
-  if (!teacherId) throw new WorkspaceError("Assign a main teacher before generating lessons.", 422);
-
-  const weekdays = parseWeekdays(pattern.weekdays);
-  const timezone = pattern.timezone || ctx.center.timezone;
-  const now = new Date();
-  const from = pattern.effectiveFrom > now ? pattern.effectiveFrom : now;
-  const until = pattern.effectiveTo && pattern.effectiveTo < new Date(from.getTime() + HORIZON_DAYS * 86400000)
-    ? pattern.effectiveTo
-    : new Date(from.getTime() + HORIZON_DAYS * 86400000);
-  const skipDates = new Set(pattern.exceptions.map((exception) => dateKey(exception.date, timezone)));
-  const enrolments = await db.enrolment.findMany({ where: { groupId: pattern.group.id, status: "ACTIVE" }, select: { learnerId: true } });
-
-  let created = 0;
-  let conflicts = 0;
-  const startDay = new Date(`${dateKey(from, timezone)}T00:00:00Z`);
-  for (let offset = 0; offset <= HORIZON_DAYS; offset += 1) {
-    const day = new Date(startDay.getTime() + offset * 86400000);
-    const dayString = day.toISOString().slice(0, 10);
-    if (day > until) break;
-    if (skipDates.has(dayString)) continue;
-    if (!weekdays.includes(weekdayOf(day, timezone))) continue;
-    const startsAt = zonedToUtc(dayString, pattern.startTime, timezone);
-    const endsAt = zonedToUtc(dayString, pattern.endTime, timezone);
-    if (endsAt <= startsAt) throw new WorkspaceError("Schedule end time must be after the start time.", 422);
-    const existing = await db.teachingSession.findFirst({ where: { patternId: pattern.id, startsAt } });
-    if (existing) continue;
-    const overlap = await db.teachingSession.count({
-      where: { centerId: ctx.center.id, teacherId, status: { not: "CANCELLED" }, startsAt: { lt: endsAt }, endsAt: { gt: startsAt } },
-    });
-    if (overlap > 0) {
-      conflicts += 1;
-      continue;
-    }
-    await db.teachingSession.create({
-      data: {
-        centerId: ctx.center.id,
-        teacherId,
-        groupId: pattern.group.id,
-        patternId: pattern.id,
-        title: pattern.group.name,
-        startsAt,
-        endsAt,
-        participants: { create: enrolments.map((enrolment) => ({ centerId: ctx.center.id, learnerId: enrolment.learnerId })) },
+export async function generateLessons(
+  ctx: WorkspaceContext,
+  patternId: string,
+  options: { dryRun?: boolean } = {},
+  existingTx?: Prisma.TransactionClient,
+) {
+  const dryRun = options.dryRun === true;
+  const run = async (tx: Prisma.TransactionClient) => {
+    // Serialise generation for this pattern so two concurrent POSTs cannot
+    // insert the same (patternId, startsAt) rows or double-count conflicts.
+    if (!dryRun) await advisoryXactLock(tx, `schedule:${ctx.center.id}:${patternId}`);
+    const pattern = await tx.schedulePattern.findFirst({
+      where: { id: patternId, centerId: ctx.center.id },
+      include: {
+        group: { select: { id: true, name: true, subject: true, mainTeacherId: true, status: true } },
+        exceptions: true,
       },
     });
-    created += 1;
-  }
-  await db.schedulePattern.update({ where: { id: pattern.id }, data: { generatedThrough: until } });
-  await recordAudit({
-    centerId: ctx.center.id, actorId: ctx.user.id, entityType: "SchedulePattern", entityId: pattern.id,
-    action: "schedule.generated", after: { created, conflicts, through: until },
-  });
-  return { created, conflicts, through: until };
+    if (!pattern) throw new WorkspaceError("Schedule pattern not found.", 404);
+    if (!pattern.active || pattern.group.status !== "ACTIVE") throw new WorkspaceError("This class cannot receive new lessons.", 409);
+    const teacherId = pattern.group.mainTeacherId;
+    if (!teacherId) throw new WorkspaceError("Assign a main teacher before generating lessons.", 422);
+
+    const weekdays = parseWeekdays(pattern.weekdays);
+    const timezone = pattern.timezone || ctx.center.timezone;
+    const now = new Date();
+    const from = pattern.effectiveFrom > now ? pattern.effectiveFrom : now;
+    const until = pattern.effectiveTo && pattern.effectiveTo < new Date(from.getTime() + HORIZON_DAYS * 86400000)
+      ? pattern.effectiveTo
+      : new Date(from.getTime() + HORIZON_DAYS * 86400000);
+    const skipDates = new Set(pattern.exceptions.map((exception) => dateKey(exception.date, timezone)));
+    const enrolments = await tx.enrolment.findMany({ where: { groupId: pattern.group.id, status: "ACTIVE" }, select: { learnerId: true } });
+    const existing = await tx.teachingSession.findMany({
+      where: {
+        centerId: ctx.center.id,
+        patternId: pattern.id,
+        startsAt: { gte: new Date(from.getTime() - 86400000), lte: new Date(until.getTime() + 86400000) },
+      },
+      select: { startsAt: true },
+    });
+    const existingStarts = new Set(existing.map((session) => session.startsAt.getTime()));
+    const seenDates = new Set<string>();
+
+    let created = 0;
+    let conflicts = 0;
+    const preview: Array<{ startsAt: Date; endsAt: Date; conflict: boolean }> = [];
+    const startDay = new Date(`${dateKey(from, timezone)}T00:00:00Z`);
+    for (let offset = 0; offset <= HORIZON_DAYS; offset += 1) {
+      const day = new Date(startDay.getTime() + offset * 86400000);
+      const dayString = day.toISOString().slice(0, 10);
+      if (day > until) break;
+      if (seenDates.has(dayString)) continue;
+      seenDates.add(dayString);
+      if (skipDates.has(dayString)) continue;
+      if (!weekdays.includes(weekdayOf(day, timezone))) continue;
+      const startsAt = zonedToUtc(dayString, pattern.startTime, timezone);
+      const endsAt = zonedToUtc(dayString, pattern.endTime, timezone);
+      if (endsAt <= startsAt) throw new WorkspaceError("Schedule end time must be after the start time.", 422);
+      if (existingStarts.has(startsAt.getTime())) continue;
+      const overlap = await tx.teachingSession.count({
+        where: { centerId: ctx.center.id, teacherId, status: { not: "CANCELLED" }, startsAt: { lt: endsAt }, endsAt: { gt: startsAt } },
+      });
+      if (overlap > 0) {
+        conflicts += 1;
+        if (dryRun) preview.push({ startsAt, endsAt, conflict: true });
+        continue;
+      }
+      if (dryRun) {
+        preview.push({ startsAt, endsAt, conflict: false });
+        existingStarts.add(startsAt.getTime());
+        created += 1;
+        continue;
+      }
+      await tx.teachingSession.create({
+        data: {
+          centerId: ctx.center.id,
+          teacherId,
+          groupId: pattern.group.id,
+          patternId: pattern.id,
+          title: pattern.group.name,
+          startsAt,
+          endsAt,
+          participants: { create: enrolments.map((enrolment) => ({ centerId: ctx.center.id, learnerId: enrolment.learnerId })) },
+        },
+      });
+      existingStarts.add(startsAt.getTime());
+      created += 1;
+    }
+    if (dryRun) {
+      return { dryRun: true, wouldCreate: created, conflicts, through: until, sessions: preview };
+    }
+    await tx.schedulePattern.update({ where: { id: pattern.id }, data: { generatedThrough: until } });
+    await recordAudit({
+      centerId: ctx.center.id, actorId: ctx.user.id, entityType: "SchedulePattern", entityId: pattern.id,
+      action: "schedule.generated", after: { created, conflicts, through: until },
+    }, tx);
+    return { created, conflicts, through: until };
+  };
+  return existingTx ? run(existingTx) : db.$transaction(run);
 }
 
 export async function createSchedulePattern(ctx: WorkspaceContext, input: unknown) {

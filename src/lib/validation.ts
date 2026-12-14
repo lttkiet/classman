@@ -1,6 +1,14 @@
 import { z } from "zod";
 
 const optionalText = z.string().trim().max(2000).optional().nullable();
+const httpUrl = z.url().refine((value) => {
+  try {
+    const url = new URL(value);
+    return url.protocol === "http:" || url.protocol === "https:";
+  } catch {
+    return false;
+  }
+}, "Use an http or https link.");
 
 export const attendanceValues = [
   "NOT_MARKED",
@@ -204,7 +212,7 @@ export const messageSchema = z.object({
 
 export const materialSchema = z.object({
   title: z.string().trim().min(1).max(160),
-  url: z.url().optional().nullable(),
+  url: httpUrl.optional().nullable(),
   sessionId: z.string().optional().nullable(),
   groupId: z.string().optional().nullable(),
   documentId: z.string().optional().nullable(),

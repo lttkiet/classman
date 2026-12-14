@@ -8,7 +8,7 @@ import { requireWorkspace, WorkspaceError } from "@/lib/workspace";
 
 type Context = { params: Promise<{ id: string }> };
 
-export async function DELETE(_request: Request, { params }: Context) {
+export async function DELETE(request: Request, { params }: Context) {
   try {
     const ctx = await requireWorkspace([CenterRole.OWNER, CenterRole.MANAGER]);
     const { id } = await params;
@@ -17,11 +17,11 @@ export async function DELETE(_request: Request, { params }: Context) {
     await db.libraryDocument.delete({ where: { id: document.id } });
     return new NextResponse(null, { status: 204 });
   } catch (error) {
-    return jsonError(error);
+    return jsonError(error, request);
   }
 }
 
-export async function GET(_request: Request, { params }: Context) {
+export async function GET(request: Request, { params }: Context) {
   try {
     const ctx = await requireWorkspace();
     const { id } = await params;
@@ -40,6 +40,6 @@ export async function GET(_request: Request, { params }: Context) {
       },
     });
   } catch (error) {
-    return jsonError(error);
+    return jsonError(error, request);
   }
 }

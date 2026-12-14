@@ -10,6 +10,6 @@ export async function POST(request: Request, { params }: RouteContext) {
     const { id } = await params;
     return NextResponse.json({ data: await addScheduleException(await requireWorkspace(), id, await readJson(request)) }, { status: 201 });
   } catch (error) {
-    return jsonError(error);
+    return jsonError(error, request);
   }
 }

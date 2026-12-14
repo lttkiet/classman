@@ -1,0 +1,5142 @@
+openapi: "3.2.1"
+info:
+  title: Classman API
+  summary: Workspace API for the Classman teaching centre portal.
+  description: |
+    OpenAPI 3.2.1 contract for the Classman backend.
+
+    Conventions:
+    - Successful JSON responses use the envelope `{ "data": ... }`.
+    - List responses also return `pageInfo` with `page`, `pageSize`, `total`,
+      `totalPages`, `hasNext` and `hasPrevious`; list endpoints accept `page`
+      and `pageSize` (max 200) plus the allowlisted filters documented on each
+      operation.
+    - Errors follow RFC 9457 `application/problem+json` and include `status`,
+      `title`, `detail`, `requestId` and optional `errors` field issues. The
+      legacy `error` string is retained for older clients.
+    - Mutating financial operations accept an optional `Idempotency-Key`
+      header; replaying the same key and payload returns the original result.
+    - Deletions return `204 No Content` unless documented otherwise.
+    - Authentication uses the Better Auth session cookie. The `/auth/{path}`
+      endpoints are served by Better Auth; the remaining endpoints are the
+      versioned application API under `/v1`.
+    - Dates and timestamps are ISO 8601 strings.
+  version: "1.0.0"
+  contact:
+    name: Classman
+    url: "https://classman.example.com"
+  license:
+    name: MIT
+    identifier: MIT
+servers:
+  - url: /api
+    description: Same-origin API (application routes under /api/v1, auth under /api/auth)
+security:
+  - sessionCookie: []
+tags:
+  - name: Account
+    description: Signed-in user preferences.
+  - name: Auth
+    description: Better Auth session, sign-up, password and 2FA endpoints.
+  - name: Students
+    description: Student records and pickers.
+  - name: Classes
+    description: Class (teaching group) records and rosters.
+  - name: Grades
+    description: Grade levels and their classes.
+  - name: Enrolments
+    description: Student enrolments and tuition plans.
+  - name: Sessions
+    description: Lessons, attendance, completion and substitute cover.
+  - name: Schedule
+    description: Recurring weekly schedule patterns.
+  - name: Fees
+    description: Charges, payments, credits and fee summaries.
+  - name: Messages
+    description: Parent communication and delivery.
+  - name: Team
+    description: Workspace staff and invitations.
+  - name: Invitations
+    description: Invitation acceptance flow.
+  - name: Transfers
+    description: Class and enrolment transfer requests.
+  - name: Library
+    description: Shared document library.
+  - name: Materials
+    description: Session and class teaching materials.
+  - name: Homework
+    description: Homework assignments and per-student targets.
+  - name: Parents
+    description: Parent and guardian contacts.
+  - name: Settings
+    description: Workspace settings and data export.
+  - name: Setup
+    description: First-run workspace creation.
+  - name: Audit
+    description: Workspace audit trail.
+  - name: Resources
+    description: Generic CRUD surface shared by several record types.
+  - name: Health
+    description: Unauthenticated liveness and readiness probes.
+
+paths:
+  /healthz:
+    get:
+      tags: [Health]
+      operationId: healthz
+      summary: Liveness probe
+      description: Unauthenticated and dependency-free; returns 200 while the process can serve HTTP.
+      security: []
+      responses:
+        "200":
+          description: The process is alive.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, service, uptime]
+                properties:
+                  status: { type: string, const: ok }
+                  service: { type: string }
+                  uptime: { type: integer, minimum: 0 }
+        "4XX": { description: Invalid probe request. }
+
+  /readyz:
+    get:
+      tags: [Health]
+      operationId: readyz
+      summary: Readiness probe
+      description: Unauthenticated; verifies PostgreSQL through Prisma before returning 200.
+      security: []
+      responses:
+        "200":
+          description: The application and database are ready.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, checks]
+                properties:
+                  status: { type: string, const: ready }
+                  checks:
+                    type: object
+                    required: [database]
+                    properties:
+                      database: { type: string, const: ok }
+        "4XX": { description: Invalid probe request. }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /internal/cleanup:
+    post:
+      tags: [Health]
+      operationId: runCleanup
+      summary: Purge expired idempotency keys, verifications, and stale invitations
+      responses:
+        "200":
+          description: Cleanup counts.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    additionalProperties: true
+                    required: [idempotencyKeysDeleted, verificationsDeleted, invitationsDeleted]
+                    properties:
+                      idempotencyKeysDeleted: { type: integer }
+                      verificationsDeleted: { type: integer }
+                      invitationsDeleted: { type: integer }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/assignments:
+    get:
+      tags: [Homework]
+      operationId: listAssignments
+      summary: List teaching assignments (homework)
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - name: q
+          in: query
+          schema: { type: string, maxLength: 80 }
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/AssignmentStatus"
+        - name: learnerId
+          in: query
+          schema: { type: string }
+        - name: groupId
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: Assignments visible to the signed-in member.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, pageInfo]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Assignment"
+                  pageInfo:
+                    $ref: "#/components/schemas/PageInfo"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "500": { $ref: "#/components/responses/ServerError" }
+    post:
+      tags: [Homework]
+      operationId: createAssignment
+      summary: Create homework for a student or class
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title]
+              properties:
+                title: { type: string, minLength: 2, maxLength: 160 }
+                description: { type: [string, "null"], maxLength: 2000 }
+                dueAt: { type: [string, "null"], format: date-time }
+                status:
+                  $ref: "#/components/schemas/AssignmentStatus"
+                completedAt: { type: [string, "null"], format: date-time }
+                learnerId: { type: [string, "null"] }
+                groupId: { type: [string, "null"] }
+                learnerIds:
+                  type: array
+                  maxItems: 100
+                  items: { type: string }
+      responses:
+        "201":
+          description: Assignment created.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/Assignment"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/classes:
+    get:
+      tags: [Classes]
+      operationId: listClasses
+      summary: List classes
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - name: q
+          in: query
+          schema: { type: string, maxLength: 80 }
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/RecordStatus"
+        - name: gradeId
+          in: query
+          schema: { type: string }
+        - name: mainTeacherId
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: Classes visible to the signed-in member.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, pageInfo]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Class"
+                  pageInfo:
+                    $ref: "#/components/schemas/PageInfo"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "500": { $ref: "#/components/responses/ServerError" }
+    post:
+      tags: [Classes]
+      operationId: createClass
+      summary: Create a class
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, subject]
+              properties:
+                name: { type: string, minLength: 2, maxLength: 120 }
+                subject: { type: string, minLength: 1, maxLength: 100 }
+                gradeId: { type: [string, "null"] }
+                mainTeacherId: { type: [string, "null"] }
+                level: { type: [string, "null"], maxLength: 80 }
+                description: { type: [string, "null"], maxLength: 2000 }
+                startDate: { type: [string, "null"], format: date-time }
+                endDate: { type: [string, "null"], format: date-time }
+                status:
+                  $ref: "#/components/schemas/RecordStatus"
+      responses:
+        "201":
+          description: Class created.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/Class"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/grades:
+    get:
+      tags: [Grades]
+      operationId: listGrades
+      summary: List grades
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - name: q
+          in: query
+          schema: { type: string, maxLength: 80 }
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/RecordStatus"
+      responses:
+        "200":
+          description: Grades visible to the signed-in member.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, pageInfo]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Grade"
+                  pageInfo:
+                    $ref: "#/components/schemas/PageInfo"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "500": { $ref: "#/components/responses/ServerError" }
+    post:
+      tags: [Grades]
+      operationId: createGrade
+      summary: Create a grade
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 80 }
+                description: { type: [string, "null"], maxLength: 2000 }
+                status:
+                  $ref: "#/components/schemas/RecordStatus"
+      responses:
+        "201":
+          description: Grade created.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/Grade"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/homework:
+    get:
+      tags: [Homework]
+      operationId: listHomework
+      summary: List homework (alias of /assignments)
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - name: q
+          in: query
+          schema: { type: string, maxLength: 80 }
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/AssignmentStatus"
+        - name: learnerId
+          in: query
+          schema: { type: string }
+        - name: groupId
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: Homework visible to the signed-in member.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, pageInfo]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Assignment"
+                  pageInfo:
+                    $ref: "#/components/schemas/PageInfo"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "500": { $ref: "#/components/responses/ServerError" }
+    post:
+      tags: [Homework]
+      operationId: createHomework
+      summary: Create homework (alias of /assignments)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title]
+              properties:
+                title: { type: string, minLength: 2, maxLength: 160 }
+                description: { type: [string, "null"], maxLength: 2000 }
+                dueAt: { type: [string, "null"], format: date-time }
+                status:
+                  $ref: "#/components/schemas/AssignmentStatus"
+                learnerId: { type: [string, "null"] }
+                groupId: { type: [string, "null"] }
+                learnerIds:
+                  type: array
+                  maxItems: 100
+                  items: { type: string }
+      responses:
+        "201":
+          description: Homework created.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/Assignment"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/sessions:
+    get:
+      tags: [Sessions]
+      operationId: listSessions
+      summary: List sessions
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - name: q
+          in: query
+          schema: { type: string, maxLength: 80 }
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/SessionStatus"
+        - name: teacherId
+          in: query
+          schema: { type: string }
+        - name: groupId
+          in: query
+          schema: { type: string }
+        - name: learnerId
+          in: query
+          schema: { type: string }
+        - name: from
+          in: query
+          description: Inclusive lower bound on start time.
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          description: Inclusive upper bound on start time.
+          schema: { type: string, format: date-time }
+      responses:
+        "200":
+          description: Sessions visible to the signed-in member.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, pageInfo]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Session"
+                  pageInfo:
+                    $ref: "#/components/schemas/PageInfo"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "500": { $ref: "#/components/responses/ServerError" }
+    post:
+      tags: [Sessions]
+      operationId: createSession
+      summary: Create a session
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title, startsAt, endsAt]
+              properties:
+                title: { type: string, minLength: 2, maxLength: 160 }
+                startsAt: { type: string, format: date-time }
+                endsAt: { type: string, format: date-time }
+                learnerId: { type: [string, "null"] }
+                groupId: { type: [string, "null"] }
+                learnerIds:
+                  type: array
+                  maxItems: 100
+                  items: { type: string }
+                teacherId: { type: [string, "null"] }
+                location: { type: [string, "null"], maxLength: 160 }
+                status:
+                  $ref: "#/components/schemas/SessionStatus"
+      responses:
+        "201":
+          description: Session created.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/Session"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /webhooks/mailgun:
+    post:
+      tags: [Messages]
+      operationId: mailgunWebhook
+      summary: Receive Mailgun delivery and bounce events
+      description: |
+        Verifies the Mailgun HMAC signature using `MAILGUN_WEBHOOK_SIGNING_KEY`
+        and updates message recipient delivery state. Accepts JSON or
+        form-encoded Mailgun payloads.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        "200":
+          description: Event processed or ignored.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, updated]
+                properties:
+                  ok: { type: boolean, const: true }
+                  updated: { type: integer, minimum: 0 }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/account/preferences:
+    get:
+      tags: [Account]
+      operationId: getNotificationPreferences
+      summary: Read notification preferences
+      responses:
+        "200":
+          description: Current preferences with defaults applied.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/NotificationPreferences"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "500": { $ref: "#/components/responses/ServerError" }
+    patch:
+      tags: [Account]
+      operationId: updateNotificationPreferences
+      summary: Update notification preferences
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NotificationPreferencesUpdate"
+      responses:
+        "200":
+          description: Updated preferences.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/NotificationPreferences"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/assignments/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [Homework]
+      operationId: getAssignment
+      summary: Read an assignment or assignment target
+      description: Resolves an assignment target first, then falls back to the assignment itself.
+      responses:
+        "200":
+          description: Assignment or target record.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    oneOf:
+                      - $ref: "#/components/schemas/AssignmentTarget"
+                      - $ref: "#/components/schemas/Assignment"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/ServerError" }
+    patch:
+      tags: [Homework]
+      operationId: updateAssignment
+      summary: Update an assignment or mark a student target
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AssignmentUpdateRequest"
+      responses:
+        "200":
+          description: Updated assignment or target.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    oneOf:
+                      - $ref: "#/components/schemas/AssignmentTarget"
+                      - $ref: "#/components/schemas/Assignment"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/ServerError" }
+    delete:
+      tags: [Homework]
+      operationId: deleteAssignment
+      summary: Delete an assignment or remove a student target
+      responses:
+        "204": { $ref: "#/components/responses/NoContent" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/assignments/{id}/targets/{learnerId}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+      - name: learnerId
+        in: path
+        required: true
+        schema: { type: string }
+    patch:
+      tags: [Homework]
+      operationId: updateAssignmentTarget
+      summary: Update a single student's homework completion status
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { type: string, enum: [ASSIGNED, COMPLETED, NEEDS_REVIEW] }
+                completedAt: { type: [string, "null"], format: date-time }
+      responses:
+        "200":
+          description: Updated assignment target.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    additionalProperties: true
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/audit:
+    get:
+      tags: [Audit]
+      operationId: listAuditEvents
+      summary: List audit events
+      description: Managers see all centre events; teachers see only their own.
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - name: entityType
+          in: query
+          schema: { type: string }
+        - name: entityId
+          in: query
+          schema: { type: string }
+        - name: action
+          in: query
+          schema: { type: string }
+        - name: actorId
+          in: query
+          description: Managers only.
+          schema: { type: string }
+        - name: from
+          in: query
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          schema: { type: string, format: date-time }
+      responses:
+        "200":
+          description: Audit events, newest first.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, pageInfo]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/AuditEvent"
+                  pageInfo:
+                    $ref: "#/components/schemas/PageInfo"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/auth/password-policy:
+    get:
+      tags: [Auth]
+      operationId: getPasswordPolicy
+      summary: Read the workspace password policy
+      security: []
+      responses:
+        "200":
+          description: Effective password policy.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/PasswordPolicy"
+        "4XX":
+          description: Client error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/charges:
+    get:
+      tags: [Fees]
+      operationId: listCharges
+      summary: List fee charges
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - name: learnerId
+          in: query
+          schema: { type: string }
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [OPEN, PARTIAL, PAID, CANCELLED]
+        - name: source
+          in: query
+          schema: { type: string }
+        - name: q
+          in: query
+          description: Case-insensitive description search.
+          schema: { type: string, maxLength: 80 }
+        - name: dueFrom
+          in: query
+          schema: { type: string, format: date-time }
+        - name: dueTo
+          in: query
+          schema: { type: string, format: date-time }
+      responses:
+        "200":
+          description: Charges visible to the signed-in member.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, pageInfo]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Charge"
+                  pageInfo:
+                    $ref: "#/components/schemas/PageInfo"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "500": { $ref: "#/components/responses/ServerError" }
+    post:
+      tags: [Fees]
+      operationId: createCharge
+      summary: Create a fee charge
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChargeCreateRequest"
+      responses:
+        "201":
+          description: Charge created.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/Charge"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/charges/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    patch:
+      tags: [Fees]
+      operationId: cancelCharge
+      summary: Cancel a charge
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReasonRequest"
+      responses:
+        "200":
+          description: Cancelled charge.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/Charge"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/charges/{id}/apply-credit:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      tags: [Fees]
+      operationId: applyChargeCredit
+      summary: Apply available money store credit to an open charge
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                amount: { type: integer, minimum: 1 }
+                note: { type: [string, "null"] }
+      responses:
+        "200":
+          description: Credit applied to the charge.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    additionalProperties: true
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/classes/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [Classes]
+      operationId: getClass
+      summary: Read a class with roster, schedule and materials
+      responses:
+        "200":
+          description: Class detail.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/ClassDetail"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/ServerError" }
+    patch:
+      tags: [Classes]
+      operationId: updateClass
+      summary: Update a class
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ClassUpdateRequest"
+      responses:
+        "200":
+          description: Updated class.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/Class"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/ServerError" }
+    delete:
+      tags: [Classes]
+      operationId: deleteClass
+      summary: Delete a class
+      responses:
+        "204": { $ref: "#/components/responses/NoContent" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/classes/{id}/students:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [Classes]
+      operationId: listClassStudents
+      summary: List students on a class roster
+      responses:
+        "200":
+          description: Roster students.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Student"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/ServerError" }
+    post:
+      tags: [Classes]
+      operationId: addClassStudent
+      summary: Add a student to a class
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [learnerId]
+              properties:
+                learnerId: { type: string, minLength: 1 }
+      responses:
+        "201":
+          description: Roster link created.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/GroupLearner"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/ServerError" }
+    delete:
+      tags: [Classes]
+      operationId: removeClassStudent
+      summary: Remove a student from a class
+      parameters:
+        - name: learnerId
+          in: query
+          required: true
+          schema: { type: string, minLength: 1 }
+      responses:
+        "204": { $ref: "#/components/responses/NoContent" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/dashboard:
+    get:
+      tags: [Settings]
+      operationId: getDashboardSummary
+      summary: Read role-scoped workspace summary counts
+      responses:
+        "200":
+          description: Summary counts.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    additionalProperties: true
+                    required:
+                      - upcomingSessionsCount
+                      - unmarkedAttendanceCount
+                      - overdueChargesCount
+                      - overdueAmount
+                      - pendingTransfersCount
+                      - activeLearnersCount
+                      - activeClassesCount
+                    properties:
+                      upcomingSessionsCount: { type: integer }
+                      unmarkedAttendanceCount: { type: integer }
+                      overdueChargesCount: { type: integer }
+                      overdueAmount: { type: integer }
+                      pendingTransfersCount: { type: integer }
+                      activeLearnersCount: { type: integer }
+                      activeClassesCount: { type: integer }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/enrolments:
+    get:
+      tags: [Enrolments]
+      operationId: listEnrolments
+      summary: List enrolments
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/RecordStatus"
+        - name: learnerId
+          in: query
+          schema: { type: string }
+        - name: groupId
+          in: query
+          schema: { type: string }
+        - name: teacherId
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: Enrolments visible to the signed-in member.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, pageInfo]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Enrolment"
+                  pageInfo:
+                    $ref: "#/components/schemas/PageInfo"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "500": { $ref: "#/components/responses/ServerError" }
+    post:
+      tags: [Enrolments]
+      operationId: createEnrolment
+      summary: Enrol a student
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EnrolmentCreateRequest"
+      responses:
+        "201":
+          description: Enrolment and tuition plan created.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [enrolment, tuition]
+                    properties:
+                      enrolment:
+                        $ref: "#/components/schemas/Enrolment"
+                      tuition:
+                        oneOf:
+                          - $ref: "#/components/schemas/TuitionSetupResult"
+                          - { type: "null" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/enrolments/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    patch:
+      tags: [Enrolments]
+      operationId: updateEnrolment
+      summary: Update an enrolment
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EnrolmentUpdateRequest"
+      responses:
+        "200":
+          description: Updated enrolment.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/Enrolment"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/ServerError" }
+    delete:
+      tags: [Enrolments]
+      operationId: archiveEnrolment
+      summary: Archive an enrolment
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                endDate:
+                  type: [string, "null"]
+                  format: date-time
+                reason:
+                  type: [string, "null"]
+                  maxLength: 500
+      responses:
+        "204": { $ref: "#/components/responses/NoContent" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/enrolments/{id}/renew:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      tags: [Enrolments]
+      operationId: renewEnrolmentPackage
+      summary: Renew a package tuition enrolment
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                credits: { type: integer, minimum: 1 }
+                amount: { type: integer, minimum: 1 }
+                expiresAt: { type: [string, "null"], format: date-time }
+                note: { type: [string, "null"] }
+      responses:
+        "201":
+          description: Package renewed.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    additionalProperties: true
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/fees:
+    get:
+      tags: [Fees]
+      operationId: listFeeStudents
+      summary: List students with fee balances
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - name: q
+          in: query
+          description: Case-insensitive student name or email search.
+          schema: { type: string, maxLength: 80 }
+      responses:
+        "200":
+          description: Fee summaries for active students.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, pageInfo]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/FeeSummary"
+                  pageInfo:
+                    $ref: "#/components/schemas/PageInfo"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/fees/export:
+    get:
+      tags: [Fees]
+      operationId: exportFeesCsv
+      summary: Export charges or payments as CSV
+      parameters:
+        - name: type
+          in: query
+          schema: { type: string, enum: [charges, payments] }
+      responses:
+        "200":
+          description: CSV export.
+          content:
+            text/csv:
+              schema:
+                type: string
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/fees/{learnerId}:
+    parameters:
+      - name: learnerId
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [Fees]
+      operationId: getStudentFees
+      summary: Read one student's fee ledger
+      responses:
+        "200":
+          description: Enrolments, charges, payments and credits.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/FeeDetail"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/fees/{learnerId}/credits:
+    parameters:
+      - name: learnerId
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      tags: [Fees]
+      operationId: adjustLearnerCredits
+      summary: Grant or deduct lesson or money credits for a student
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kind, delta, reason]
+              properties:
+                kind: { type: string, enum: [LESSON, MONEY] }
+                delta: { type: integer }
+                reason: { type: string }
+                expiresAt: { type: [string, "null"], format: date-time }
+      responses:
+        "201":
+          description: Credit adjusted.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    additionalProperties: true
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/grades/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [Grades]
+      operationId: getGrade
+      summary: Read a grade with its classes
+      responses:
+        "200":
+          description: Grade detail.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/GradeDetail"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/ServerError" }
+    patch:
+      tags: [Grades]
+      operationId: updateGrade
+      summary: Update a grade
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GradeUpdateRequest"
+      responses:
+        "200":
+          description: Updated grade.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/Grade"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/ServerError" }
+    delete:
+      tags: [Grades]
+      operationId: deleteGrade
+      summary: Delete a grade
+      responses:
+        "204": { $ref: "#/components/responses/NoContent" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/groups/{groupId}:
+    parameters:
+      - $ref: "#/components/parameters/GroupId"
+    get:
+      tags: [Classes]
+      operationId: getGroup
+      summary: Read a class (group alias)
+      responses:
+        "200":
+          description: Class detail.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/ClassDetail"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/ServerError" }
+    patch:
+      tags: [Classes]
+      operationId: updateGroup
+      summary: Update a class (group alias)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ClassUpdateRequest"
+      responses:
+        "200":
+          description: Updated class.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/Class"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/ServerError" }
+    delete:
+      tags: [Classes]
+      operationId: deleteGroup
+      summary: Delete a class (group alias)
+      responses:
+        "204": { $ref: "#/components/responses/NoContent" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/groups/{groupId}/learners:
+    parameters:
+      - $ref: "#/components/parameters/GroupId"
+    get:
+      tags: [Classes]
+      operationId: listGroupLearners
+      summary: List a class roster (group alias)
+      responses:
+        "200":
+          description: Roster students.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Student"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/ServerError" }
+    post:
+      tags: [Classes]
+      operationId: addGroupLearner
+      summary: Add a student to a class (group alias)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [learnerId]
+              properties:
+                learnerId: { type: string, minLength: 1 }
+      responses:
+        "201":
+          description: Roster link created.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/GroupLearner"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/ServerError" }
+    delete:
+      tags: [Classes]
+      operationId: removeGroupLearner
+      summary: Remove a student from a class (group alias)
+      parameters:
+        - name: learnerId
+          in: query
+          required: true
+          schema: { type: string, minLength: 1 }
+      responses:
+        "204": { $ref: "#/components/responses/NoContent" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/homework/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [Homework]
+      operationId: getHomework
+      summary: Read homework (alias of /assignments/{id})
+      responses:
+        "200":
+          description: Assignment or target record.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    oneOf:
+                      - $ref: "#/components/schemas/AssignmentTarget"
+                      - $ref: "#/components/schemas/Assignment"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/ServerError" }
+    patch:
+      tags: [Homework]
+      operationId: updateHomework
+      summary: Update homework (alias of /assignments/{id})
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AssignmentUpdateRequest"
+      responses:
+        "200":
+          description: Updated assignment or target.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    oneOf:
+                      - $ref: "#/components/schemas/AssignmentTarget"
+                      - $ref: "#/components/schemas/Assignment"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/ServerError" }
+    delete:
+      tags: [Homework]
+      operationId: deleteHomework
+      summary: Delete homework (alias of /assignments/{id})
+      responses:
+        "204": { $ref: "#/components/responses/NoContent" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/invitations/manage:
+    get:
+      tags: [Team]
+      operationId: listInvitations
+      summary: List workspace invitations
+      responses:
+        "200":
+          description: Invitations for managers.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/InvitationSummary"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/invitations/manage/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    patch:
+      tags: [Team]
+      operationId: manageInvitation
+      summary: Resend or revoke an invitation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action:
+                  type: string
+                  enum: [resend, revoke]
+      responses:
+        "200":
+          description: Updated invitation state.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [id, status]
+                    properties:
+                      id: { type: string }
+                      status:
+                        type: string
+                        enum: [PENDING, REVOKED]
+                      inviteUrl: { type: string, format: uri }
+                      emailSent: { type: boolean }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/invitations/{token}:
+    parameters:
+      - name: token
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [Invitations]
+      operationId: getInvitation
+      summary: Validate an invitation token
+      security: []
+      responses:
+        "200":
+          description: Invitation metadata and password policy.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [email, role, centerName, passwordPolicy]
+                    properties:
+                      email: { type: string, format: email }
+                      role:
+                        $ref: "#/components/schemas/CenterRole"
+                      centerName: { type: string }
+                      passwordPolicy:
+                        $ref: "#/components/schemas/PasswordPolicy"
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "500": { $ref: "#/components/responses/ServerError" }
+    post:
+      tags: [Invitations]
+      operationId: acceptInvitation
+      summary: Accept an invitation as the signed-in user
+      responses:
+        "200":
+          description: Membership created.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [accepted, centerId]
+                    properties:
+                      accepted: { type: boolean, const: true }
+                      centerId: { type: string }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/learners/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [Students]
+      operationId: getLearner
+      summary: Read a student (alias of /students/{id})
+      responses:
+        "200":
+          description: Student detail.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/StudentDetail"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/ServerError" }
+    patch:
+      tags: [Students]
+      operationId: updateLearner
+      summary: Update a student (alias of /students/{id})
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StudentUpdateRequest"
+      responses:
+        "200":
+          description: Updated student.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/Student"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/ServerError" }
+    delete:
+      tags: [Students]
+      operationId: deleteLearner
+      summary: Delete a student (alias of /students/{id})
+      responses:
+        "204": { $ref: "#/components/responses/NoContent" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/learners/{id}/missed-sessions:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [Students]
+      operationId: listLearnerMissedSessions
+      summary: List missed sessions eligible for a make-up lesson
+      responses:
+        "200":
+          description: Missed sessions.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: true
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/library:
+    get:
+      tags: [Library]
+      operationId: listLibraryDocuments
+      summary: List library documents and upload scopes
+      responses:
+        "200":
+          description: Visible documents plus grade and class choices.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [documents, grades, classes]
+                    properties:
+                      documents:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/LibraryDocument"
+                      grades:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/NamedRef"
+                      classes:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/LibraryClassRef"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "500": { $ref: "#/components/responses/ServerError" }
+    post:
+      tags: [Library]
+      operationId: uploadLibraryDocument
+      summary: Upload a library document
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: "#/components/schemas/LibraryUploadRequest"
+      responses:
+        "201":
+          description: Uploaded document metadata.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [id, title]
+                    properties:
+                      id: { type: string }
+                      title: { type: string }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "413": { description: File exceeds 15 MB. }
+        "415": { description: Unsupported file type. }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/library/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [Library]
+      operationId: downloadLibraryDocument
+      summary: Download a library document
+      responses:
+        "200":
+          description: Raw file bytes. The response `Content-Type` is the stored document MIME type.
+          headers:
+            Content-Disposition:
+              schema: { type: string }
+            X-Content-Type-Options:
+              schema: { type: string, const: nosniff }
+          content:
+            "*/*":
+              schema:
+                type: string
+                format: binary
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/ServerError" }
+    delete:
+      tags: [Library]
+      operationId: deleteLibraryDocument
+      summary: Delete a library document
+      responses:
+        "204": { $ref: "#/components/responses/NoContent" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/materials:
+    post:
+      tags: [Materials]
+      operationId: createMaterial
+      summary: Attach a material to a session or class
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MaterialCreateRequest"
+      responses:
+        "201":
+          description: Material created.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/Material"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/materials/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    delete:
+      tags: [Materials]
+      operationId: deleteMaterial
+      summary: Remove a material
+      responses:
+        "204": { $ref: "#/components/responses/NoContent" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/messages:
+    get:
+      tags: [Messages]
+      operationId: listMessages
+      summary: List messages and eligible recipients
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - name: q
+          in: query
+          description: Case-insensitive subject search.
+          schema: { type: string, maxLength: 80 }
+        - name: type
+          in: query
+          schema:
+            $ref: "#/components/schemas/MessageType"
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/MessageStatus"
+        - name: learnerId
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: Recent messages and parent contacts.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [messages, pageInfo, learners]
+                    properties:
+                      messages:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/Message"
+                      pageInfo:
+                        $ref: "#/components/schemas/PageInfo"
+                      learners:
+                        type: array
+                        items:
+                          type: object
+                          required: [id, name, classes, contacts]
+                          properties:
+                            id: { type: string }
+                            name: { type: string }
+                            classes:
+                              type: array
+                              items: { type: string }
+                            contacts:
+                              type: array
+                              items:
+                                $ref: "#/components/schemas/MessageContact"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "500": { $ref: "#/components/responses/ServerError" }
+    post:
+      tags: [Messages]
+      operationId: sendMessage
+      summary: Create and optionally send a message
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MessageCreateRequest"
+      responses:
+        "201":
+          description: Message created (sent or draft).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/Message"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/messages/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    patch:
+      tags: [Messages]
+      operationId: sendDraft
+      summary: Send an existing draft
+      responses:
+        "200":
+          description: Delivered message.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/Message"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/ServerError" }
+    delete:
+      tags: [Messages]
+      operationId: deleteDraft
+      summary: Delete a draft message
+      responses:
+        "204": { $ref: "#/components/responses/NoContent" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/parent-contacts:
+    get:
+      tags: [Parents]
+      operationId: listParentContacts
+      summary: List parent contacts visible to the signed-in member
+      description: Teachers only see contacts for students inside their active assignment scope.
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - name: learnerId
+          in: query
+          schema: { type: string }
+        - name: receivesUpdates
+          in: query
+          schema: { type: boolean }
+      responses:
+        "200":
+          description: Visible parent contacts.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, pageInfo]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/ParentContact"
+                  pageInfo:
+                    $ref: "#/components/schemas/PageInfo"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "500": { $ref: "#/components/responses/ServerError" }
+    post:
+      tags: [Parents]
+      operationId: createParentContact
+      summary: Add a parent contact to a student
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ParentContactCreateRequest"
+      responses:
+        "201":
+          description: Parent contact created.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/ParentContact"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/parent-contacts/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    patch:
+      tags: [Parents]
+      operationId: updateParentContact
+      summary: Update a parent contact
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ParentContactUpdateRequest"
+      responses:
+        "200":
+          description: Updated parent contact.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/ParentContact"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/ServerError" }
+    delete:
+      tags: [Parents]
+      operationId: deleteParentContact
+      summary: Delete a parent contact
+      responses:
+        "204": { $ref: "#/components/responses/NoContent" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/payments:
+    get:
+      tags: [Fees]
+      operationId: listPayments
+      summary: List recorded payments
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - name: learnerId
+          in: query
+          schema: { type: string }
+        - name: method
+          in: query
+          schema:
+            $ref: "#/components/schemas/PaymentMethod"
+        - name: reversed
+          in: query
+          schema: { type: boolean }
+        - name: from
+          in: query
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          schema: { type: string, format: date-time }
+      responses:
+        "200":
+          description: Payments visible to the signed-in member.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, pageInfo]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Payment"
+                  pageInfo:
+                    $ref: "#/components/schemas/PageInfo"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "500": { $ref: "#/components/responses/ServerError" }
+    post:
+      tags: [Fees]
+      operationId: recordPayment
+      summary: Record a payment
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      description: |
+        Accepts JSON, or multipart/form-data when a proof image is attached.
+        Multipart fields: learnerId, amount, method, reference, note, proof,
+        and allocations (a JSON-encoded array).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PaymentCreateRequest"
+          multipart/form-data:
+            schema:
+              type: object
+              required: [learnerId, amount, method]
+              properties:
+                learnerId: { type: string }
+                amount: { type: integer, minimum: 1 }
+                method:
+                  $ref: "#/components/schemas/PaymentMethod"
+                reference: { type: string, maxLength: 120 }
+                note: { type: string, maxLength: 1000 }
+                allocations:
+                  type: string
+                  description: JSON-encoded array of charge allocations.
+                proof:
+                  type: string
+                  format: binary
+      responses:
+        "201":
+          description: Payment recorded, plus any unallocated remainder held as credit.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [payment, remainder]
+                    properties:
+                      payment:
+                        $ref: "#/components/schemas/Payment"
+                      remainder: { type: integer, minimum: 0 }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/payments/{id}/proof:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [Fees]
+      operationId: downloadPaymentProof
+      summary: Download a payment proof image
+      responses:
+        "200":
+          description: Proof image bytes.
+          content:
+            image/*:
+              schema:
+                type: string
+                format: binary
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/payments/{id}/reverse:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      tags: [Fees]
+      operationId: reversePayment
+      summary: Reverse a recorded payment
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReasonRequest"
+      responses:
+        "200":
+          description: Reversed payment.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/Payment"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/schedule-patterns:
+    get:
+      tags: [Schedule]
+      operationId: listSchedulePatterns
+      summary: List recurring schedule patterns
+      parameters:
+        - name: groupId
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: Schedule patterns.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/SchedulePattern"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "500": { $ref: "#/components/responses/ServerError" }
+    post:
+      tags: [Schedule]
+      operationId: createSchedulePattern
+      summary: Create a recurring schedule pattern
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SchedulePatternCreateRequest"
+      responses:
+        "201":
+          description: Schedule pattern created.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/SchedulePattern"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/schedule-patterns/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    patch:
+      tags: [Schedule]
+      operationId: updateSchedulePattern
+      summary: Update a recurring schedule pattern
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SchedulePatternUpdateRequest"
+      responses:
+        "200":
+          description: Updated schedule pattern.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/SchedulePattern"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/ServerError" }
+    delete:
+      tags: [Schedule]
+      operationId: endSchedulePattern
+      summary: End a schedule and cancel future generated lessons
+      responses:
+        "204": { $ref: "#/components/responses/NoContent" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/schedule-patterns/{id}/exceptions:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      tags: [Schedule]
+      operationId: createScheduleException
+      summary: Skip one date in a schedule
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ScheduleExceptionRequest"
+      responses:
+        "201":
+          description: Exception saved and affected lessons cancelled.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/ScheduleException"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/schedule-patterns/{id}/generate:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      tags: [Schedule]
+      operationId: generateScheduleLessons
+      summary: Generate upcoming lessons from a schedule
+      responses:
+        "200":
+          description: Generation result.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    additionalProperties: true
+                    required: [created, conflicts, through]
+                    properties:
+                      created: { type: integer }
+                      conflicts: { type: integer }
+                      through: { type: string, format: date-time }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/sessions/bulk-cancel:
+    post:
+      tags: [Sessions]
+      operationId: bulkCancelSessions
+      summary: Bulk-cancel scheduled sessions in a date range and refund credits
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [from, to, reason]
+              properties:
+                from: { type: string, format: date-time }
+                to: { type: string, format: date-time }
+                reason: { type: string }
+                groupId: { type: [string, "null"] }
+                teacherId: { type: [string, "null"] }
+      responses:
+        "200":
+          description: Bulk cancellation result.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    additionalProperties: true
+                    required: [cancelledCount, sessionIds]
+                    properties:
+                      cancelledCount: { type: integer }
+                      sessionIds:
+                        type: array
+                        items: { type: string }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/sessions/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [Sessions]
+      operationId: getSession
+      summary: Read a session with attendance and linked records
+      responses:
+        "200":
+          description: Session detail.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/SessionDetail"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/ServerError" }
+    patch:
+      tags: [Sessions]
+      operationId: updateSession
+      summary: Update a session
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SessionUpdateRequest"
+      responses:
+        "200":
+          description: Updated session.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/Session"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/ServerError" }
+    delete:
+      tags: [Sessions]
+      operationId: deleteSession
+      summary: Delete a session
+      responses:
+        "204": { $ref: "#/components/responses/NoContent" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/sessions/{id}/attendance:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [Sessions]
+      operationId: previewAttendance
+      summary: Preview attendance and fee effects
+      responses:
+        "200":
+          description: Attendance preview per participant.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/AttendancePreviewEntry"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/ServerError" }
+    put:
+      tags: [Sessions]
+      operationId: saveAttendance
+      summary: Save attendance
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AttendanceSaveRequest"
+      responses:
+        "200":
+          description: Saved attendance rows.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/AttendanceEntry"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/sessions/{id}/complete:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      tags: [Sessions]
+      operationId: completeSession
+      summary: Mark a session complete
+      responses:
+        "200":
+          description: Completed session.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/Session"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/sessions/{id}/cover:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      tags: [Sessions]
+      operationId: assignCover
+      summary: Assign a substitute teacher
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [teacherId]
+              properties:
+                teacherId: { type: string, minLength: 1 }
+      responses:
+        "201":
+          description: Cover assignment.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    additionalProperties: true
+                    required: [id, teacherId]
+                    properties:
+                      id: { type: string }
+                      teacherId: { type: string }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/ServerError" }
+    delete:
+      tags: [Sessions]
+      operationId: removeCover
+      summary: Remove a substitute teacher
+      parameters:
+        - name: teacherId
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        "204": { $ref: "#/components/responses/NoContent" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/settings:
+    get:
+      tags: [Settings]
+      operationId: getSettings
+      summary: Read workspace settings and counts
+      responses:
+        "200":
+          description: Centre settings.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [center, members, managerCount]
+                    properties:
+                      center:
+                        $ref: "#/components/schemas/Center"
+                      members: { type: integer }
+                      managerCount: { type: integer }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "500": { $ref: "#/components/responses/ServerError" }
+    patch:
+      tags: [Settings]
+      operationId: updateSettings
+      summary: Update workspace settings
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SettingsUpdateRequest"
+      responses:
+        "200":
+          description: Updated centre.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/Center"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/settings/export:
+    post:
+      tags: [Settings]
+      operationId: exportWorkspace
+      summary: Export workspace data after password verification
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password]
+              properties:
+                password: { type: string, minLength: 1 }
+      responses:
+        "200":
+          description: Downloadable JSON export.
+          headers:
+            Content-Disposition:
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                required: [exportedAt, center, grades, classes, students, sessions]
+                properties:
+                  exportedAt: { type: string, format: date-time }
+                  center:
+                    $ref: "#/components/schemas/Center"
+                  grades:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Grade"
+                  classes:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Class"
+                  students:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Student"
+                  sessions:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Session"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/setup:
+    get:
+      tags: [Setup]
+      operationId: getSetupState
+      summary: Check whether the signed-in user has a workspace
+      responses:
+        "200":
+          description: Setup state.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [hasCenter, center]
+                properties:
+                  hasCenter: { type: boolean }
+                  center:
+                    oneOf:
+                      - $ref: "#/components/schemas/Center"
+                      - { type: "null" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "500": { $ref: "#/components/responses/ServerError" }
+    post:
+      tags: [Setup]
+      operationId: createWorkspace
+      summary: Create the workspace and owner membership
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetupRequest"
+      responses:
+        "201":
+          description: Workspace created.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [center]
+                properties:
+                  center:
+                    $ref: "#/components/schemas/Center"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/students:
+    get:
+      tags: [Students]
+      operationId: listStudents
+      summary: List students
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - name: q
+          in: query
+          description: Case-insensitive search across name, email and phone.
+          schema: { type: string, maxLength: 80 }
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/RecordStatus"
+        - name: assignedTeacherId
+          in: query
+          schema: { type: string }
+        - name: groupId
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: Visible students.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, pageInfo]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Student"
+                  pageInfo:
+                    $ref: "#/components/schemas/PageInfo"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "500": { $ref: "#/components/responses/ServerError" }
+    post:
+      tags: [Students]
+      operationId: createStudent
+      summary: Create a student
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StudentCreateRequest"
+      responses:
+        "201":
+          description: Student created.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/Student"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/students/picker:
+    get:
+      tags: [Students]
+      operationId: getStudentPicker
+      summary: Grouped student picker
+      responses:
+        "200":
+          description: Classes and one-to-one students.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [groups, oneToOne]
+                    properties:
+                      groups:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/StudentPickerGroup"
+                      oneToOne:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/StudentPickerEntry"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/students/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [Students]
+      operationId: getStudent
+      summary: Read a student
+      responses:
+        "200":
+          description: Student detail with access-aware sections.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/StudentDetail"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/ServerError" }
+    patch:
+      tags: [Students]
+      operationId: updateStudent
+      summary: Update a student
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StudentUpdateRequest"
+      responses:
+        "200":
+          description: Updated student.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/Student"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/ServerError" }
+    delete:
+      tags: [Students]
+      operationId: deleteStudent
+      summary: Delete a student
+      responses:
+        "204": { $ref: "#/components/responses/NoContent" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/team:
+    get:
+      tags: [Team]
+      operationId: listStaff
+      summary: List workspace staff
+      responses:
+        "200":
+          description: Staff memberships.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/StaffMember"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500": { $ref: "#/components/responses/ServerError" }
+    post:
+      tags: [Team]
+      operationId: inviteStaff
+      summary: Invite a manager or teacher
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InvitationCreateRequest"
+      responses:
+        "201":
+          description: Invitation created and email attempted.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [id, email, role, expiresAt, inviteUrl, emailSent]
+                    properties:
+                      id: { type: string }
+                      email: { type: string, format: email }
+                      role:
+                        $ref: "#/components/schemas/CenterRole"
+                      expiresAt: { type: string, format: date-time }
+                      inviteUrl: { type: string, format: uri }
+                      emailSent: { type: boolean }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/team/{userId}:
+    parameters:
+      - name: userId
+        in: path
+        required: true
+        schema: { type: string }
+    patch:
+      tags: [Team]
+      operationId: updateStaffRole
+      summary: Change a staff member's role
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role]
+              properties:
+                role:
+                  type: string
+                  enum: [MANAGER, TEACHER]
+      responses:
+        "200":
+          description: Updated membership.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/StaffMember"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/ServerError" }
+    delete:
+      tags: [Team]
+      operationId: removeStaff
+      summary: Remove a staff member
+      responses:
+        "204": { $ref: "#/components/responses/NoContent" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/transfers:
+    get:
+      tags: [Transfers]
+      operationId: listTransfers
+      summary: List transfer requests and transferable records
+      responses:
+        "200":
+          description: Transfer workspace data.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [requests, classes, enrolments, teachers]
+                    properties:
+                      requests:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/Transfer"
+                      classes:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/TransferTargetClass"
+                      enrolments:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/TransferTargetEnrolment"
+                      teachers:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/NamedRef"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "500": { $ref: "#/components/responses/ServerError" }
+    post:
+      tags: [Transfers]
+      operationId: createTransfer
+      summary: Request or directly apply a transfer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TransferCreateRequest"
+      responses:
+        "201":
+          description: Transfer request created.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/Transfer"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/transfers/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    patch:
+      tags: [Transfers]
+      operationId: respondToTransfer
+      summary: Accept, decline or cancel a transfer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TransferResponseRequest"
+      responses:
+        "200":
+          description: Updated transfer.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/Transfer"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/tuition/recurring:
+    post:
+      tags: [Fees]
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      operationId: setRecurringTuition
+      summary: Configure class or grade tuition and optionally generate charges
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RecurringTuitionRequest"
+      responses:
+        "200":
+          description: Settings saved and charges generated.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [saved, chargesCreated]
+                    properties:
+                      saved: { type: boolean, const: true }
+                      chargesCreated: { type: integer, minimum: 0 }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/{resource}:
+    parameters:
+      - $ref: "#/components/parameters/Resource"
+      - $ref: "#/components/parameters/Page"
+      - $ref: "#/components/parameters/PageSize"
+    get:
+      tags: [Resources]
+      operationId: listGenericResource
+      summary: List a generic resource collection
+      responses:
+        "200":
+          description: Resource records.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, pageInfo]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/ResourceRecord"
+                  pageInfo:
+                    $ref: "#/components/schemas/PageInfo"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "405": { $ref: "#/components/responses/MethodNotAllowed" }
+        "500": { $ref: "#/components/responses/ServerError" }
+    post:
+      tags: [Resources]
+      operationId: createGenericResource
+      summary: Create a generic resource record
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResourceRecord"
+      responses:
+        "201":
+          description: Created record.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/ResourceRecord"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/{resource}/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Resource"
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [Resources]
+      operationId: getGenericResource
+      summary: Read a generic resource record
+      responses:
+        "200":
+          description: Resource record.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/ResourceRecord"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/ServerError" }
+    patch:
+      tags: [Resources]
+      operationId: updateGenericResource
+      summary: Update a generic resource record
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResourceRecord"
+      responses:
+        "200":
+          description: Updated record.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/ResourceRecord"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/ServerError" }
+    delete:
+      tags: [Resources]
+      operationId: deleteGenericResource
+      summary: Delete a generic resource record
+      responses:
+        "204": { $ref: "#/components/responses/NoContent" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /auth/{path}:
+    parameters:
+      - name: path
+        in: path
+        required: true
+        description: Remaining Better Auth path, for example `sign-in/email`.
+        schema: { type: string }
+    get:
+      tags: [Auth]
+      operationId: authGet
+      summary: Better Auth GET handler
+      security: []
+      responses:
+        "200": { description: Better Auth response. }
+        "4XX": { description: Better Auth error response. }
+    post:
+      tags: [Auth]
+      operationId: authPost
+      summary: Better Auth POST handler
+      description: |
+        Includes sign-in, sign-up (requires a valid invitation token in the
+        `X-Center-Invitation` header), password reset, 2FA, change-password and
+        Better Auth admin operations. Payloads follow Better Auth, not the
+        `{ data }` envelope.
+      security: []
+      parameters:
+        - name: X-Center-Invitation
+          in: header
+          required: false
+          schema: { type: string }
+      responses:
+        "200": { description: Better Auth response. }
+        "4XX": { description: Better Auth error response. }
+    patch:
+      tags: [Auth]
+      operationId: authPatch
+      summary: Better Auth PATCH handler
+      security: []
+      responses:
+        "200": { description: Better Auth response. }
+        "4XX": { description: Better Auth error response. }
+    put:
+      tags: [Auth]
+      operationId: authPut
+      summary: Better Auth PUT handler
+      security: []
+      responses:
+        "200": { description: Better Auth response. }
+        "4XX": { description: Better Auth error response. }
+    delete:
+      tags: [Auth]
+      operationId: authDelete
+      summary: Better Auth DELETE handler
+      security: []
+      responses:
+        "200": { description: Better Auth response. }
+        "4XX": { description: Better Auth error response. }
+
+components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: better-auth.session_token
+      description: Better Auth session cookie set after sign-in.
+
+  parameters:
+    Id:
+      name: id
+      in: path
+      required: true
+      schema: { type: string }
+    GroupId:
+      name: groupId
+      in: path
+      required: true
+      schema: { type: string }
+    Resource:
+      name: resource
+      in: path
+      required: true
+      description: |
+        Generic collection name. `students`, `classes` and `homework` are
+        accepted aliases for `learners`, `groups` and `assignments`. Internal
+        tables (users, sessions, tokens, audits, invitations) are not exposed.
+      schema:
+        type: string
+        enum: [grades, learners, groups, sessions, lessons, notes, assignments, progress, students, classes, homework]
+    Page:
+      name: page
+      in: query
+      description: 1-based page number. Defaults to 1.
+      schema: { type: integer, minimum: 1, default: 1 }
+    PageSize:
+      name: pageSize
+      in: query
+      description: Records per page. Defaults vary by endpoint; maximum 200.
+      schema: { type: integer, minimum: 1, maximum: 200 }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      description: |
+        Optional client-generated key (8-200 characters; letters, numbers,
+        dots, colons, underscores or hyphens). Repeating the same key with the
+        same payload returns the original response instead of creating a
+        duplicate ledger entry.
+      schema:
+        type: string
+        minLength: 8
+        maxLength: 200
+        pattern: "^[A-Za-z0-9._:-]+$"
+
+  responses:
+    NoContent:
+      description: No content.
+    Unauthorized:
+      description: Sign-in required.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Forbidden:
+      description: The signed-in member lacks permission.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    NotFound:
+      description: Record not found.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Conflict:
+      description: The request conflicts with current state.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    ValidationError:
+      description: Invalid input.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    MethodNotAllowed:
+      description: The resource does not allow this HTTP method.
+      headers:
+        Allow:
+          schema: { type: string }
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    TooManyRequests:
+      description: Rate limit exceeded.
+      headers:
+        Retry-After:
+          schema: { type: integer }
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    ServiceUnavailable:
+      description: A dependency is not ready.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    ServerError:
+      description: Unexpected server error.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+  schemas:
+    FieldIssue:
+      type: object
+      required: [field, message]
+      properties:
+        field: { type: string }
+        message: { type: string }
+
+    ErrorResponse:
+      type: object
+      description: RFC 9457 problem details with a legacy `error` alias.
+      required: [type, title, status, detail, requestId, error]
+      properties:
+        type: { type: string, format: uri }
+        title: { type: string }
+        status: { type: integer, minimum: 400, maximum: 599 }
+        detail: { type: string }
+        instance: { type: string }
+        requestId: { type: string }
+        error: { type: string, description: Legacy alias of `detail`. }
+        message: { type: string, description: Better Auth compatible alias of `detail`. }
+        errors:
+          type: array
+          items:
+            $ref: "#/components/schemas/FieldIssue"
+
+    PageInfo:
+      type: object
+      required: [page, pageSize, total, totalPages, hasNext, hasPrevious]
+      properties:
+        page: { type: integer, minimum: 1 }
+        pageSize: { type: integer, minimum: 1, maximum: 200 }
+        total: { type: integer, minimum: 0 }
+        totalPages: { type: integer, minimum: 0 }
+        hasNext: { type: boolean }
+        hasPrevious: { type: boolean }
+
+    CenterRole:
+      type: string
+      enum: [OWNER, MANAGER, TEACHER]
+
+    RecordStatus:
+      type: string
+      enum: [ACTIVE, ARCHIVED]
+
+    SessionStatus:
+      type: string
+      enum: [SCHEDULED, COMPLETED, CANCELLED]
+
+    AttendanceStatus:
+      type: string
+      enum:
+        - NOT_MARKED
+        - PRESENT
+        - LATE
+        - ABSENT
+        - EXCUSED
+        - ABSENT_WITH_NOTICE
+        - ABSENT_WITHOUT_NOTICE
+        - CENTRE_CANCELLED
+
+    AssignmentStatus:
+      type: string
+      enum: [ASSIGNED, COMPLETED, NEEDS_REVIEW]
+
+    TransferStatus:
+      type: string
+      enum: [PENDING, ACCEPTED, DECLINED, CANCELLED]
+
+    PaymentMethod:
+      type: string
+      enum: [CASH, BANK_TRANSFER, OTHER]
+
+    MessageType:
+      type: string
+      enum: [LEARNING, ATTENDANCE, HOMEWORK, PROGRESS, FEE, ANNOUNCEMENT]
+
+    MessageChannel:
+      type: string
+      enum: [EMAIL, COPY]
+
+    MessageStatus:
+      type: string
+      enum: [DRAFT, SENT, FAILED]
+
+    PasswordPolicy:
+      type: object
+      required: [minLength, requireUppercase, requireLowercase, requireNumber, requireSpecial]
+      properties:
+        minLength: { type: integer, minimum: 6 }
+        requireUppercase: { type: boolean }
+        requireLowercase: { type: boolean }
+        requireNumber: { type: boolean }
+        requireSpecial: { type: boolean }
+
+    NotificationPreferences:
+      type: object
+      required: [sessions, homework, fees, announcements]
+      properties:
+        sessions: { type: boolean }
+        homework: { type: boolean }
+        fees: { type: boolean }
+        announcements: { type: boolean }
+
+    NotificationPreferencesUpdate:
+      type: object
+      minProperties: 1
+      additionalProperties: false
+      properties:
+        sessions: { type: boolean }
+        homework: { type: boolean }
+        fees: { type: boolean }
+        announcements: { type: boolean }
+
+    Center:
+      type: object
+      additionalProperties: true
+      required: [id, name, mode, timezone, currency, locale]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        mode:
+          type: string
+          enum: [SOLO, TEAM, MANAGED]
+        timezone: { type: string }
+        currency: { type: string }
+        locale:
+          type: string
+          enum: [en, vi]
+        passwordMinLength: { type: integer }
+        passwordRequireUppercase: { type: boolean }
+        passwordRequireLowercase: { type: boolean }
+        passwordRequireNumber: { type: boolean }
+        passwordRequireSpecial: { type: boolean }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+
+    NamedRef:
+      type: object
+      required: [id, name]
+      properties:
+        id: { type: string }
+        name: { type: string }
+
+    StaffMember:
+      type: object
+      additionalProperties: true
+      required: [id, role, userId]
+      properties:
+        id: { type: string }
+        role:
+          $ref: "#/components/schemas/CenterRole"
+        userId: { type: string }
+        centerId: { type: string }
+        user:
+          type: object
+          additionalProperties: true
+          properties:
+            id: { type: string }
+            name: { type: string }
+            email: { type: string, format: email }
+            emailVerified: { type: boolean }
+
+    InvitationSummary:
+      type: object
+      required: [id, email, role, invitedBy, createdAt, expiresAt, status]
+      properties:
+        id: { type: string }
+        email: { type: string, format: email }
+        role:
+          $ref: "#/components/schemas/CenterRole"
+        invitedBy: { type: string }
+        createdAt: { type: string, format: date-time }
+        expiresAt: { type: string, format: date-time }
+        lastSentAt:
+          type: [string, "null"]
+          format: date-time
+        status:
+          type: string
+          enum: [PENDING, ACCEPTED, REVOKED, EXPIRED]
+
+    InvitationCreateRequest:
+      type: object
+      required: [email]
+      properties:
+        email: { type: string, format: email }
+        role:
+          type: string
+          enum: [MANAGER, TEACHER]
+          default: TEACHER
+
+    StudentSummary:
+      type: object
+      additionalProperties: true
+      required: [id, name, level]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        level: { type: [string, "null"] }
+
+    Student:
+      type: object
+      additionalProperties: true
+      required: [id, name, status]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        email:
+          type: [string, "null"]
+          format: email
+        phone:
+          type: [string, "null"]
+        level:
+          type: [string, "null"]
+        goal:
+          type: [string, "null"]
+        notes:
+          type: [string, "null"]
+        status:
+          $ref: "#/components/schemas/RecordStatus"
+        assignedTeacherId:
+          type: [string, "null"]
+        assignedTeacher:
+          oneOf:
+            - $ref: "#/components/schemas/NamedRef"
+            - { type: "null" }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+
+    StudentCreateRequest:
+      type: object
+      required: [name, groupId]
+      properties:
+        name: { type: string, minLength: 2, maxLength: 120 }
+        email:
+          type: [string, "null"]
+          format: email
+        phone:
+          type: [string, "null"]
+          maxLength: 40
+        level:
+          type: [string, "null"]
+          maxLength: 80
+        goal:
+          type: [string, "null"]
+          maxLength: 2000
+        notes:
+          type: [string, "null"]
+          maxLength: 2000
+        assignedTeacherId:
+          type: [string, "null"]
+        groupId: { type: string, minLength: 1 }
+        status:
+          $ref: "#/components/schemas/RecordStatus"
+
+    StudentUpdateRequest:
+      type: object
+      minProperties: 1
+      additionalProperties: false
+      properties:
+        name: { type: string, minLength: 2, maxLength: 120 }
+        email:
+          type: [string, "null"]
+          format: email
+        phone:
+          type: [string, "null"]
+          maxLength: 40
+        level:
+          type: [string, "null"]
+          maxLength: 80
+        goal:
+          type: [string, "null"]
+          maxLength: 2000
+        notes:
+          type: [string, "null"]
+          maxLength: 2000
+        assignedTeacherId:
+          type: [string, "null"]
+        status:
+          $ref: "#/components/schemas/RecordStatus"
+
+    StudentDetail:
+      type: object
+      required: [access, canManage, learner]
+      properties:
+        access:
+          type: string
+          enum: [FULL, HISTORY]
+        canManage: { type: boolean }
+        learner:
+          type: object
+          additionalProperties: true
+          required: [id, name, status]
+          properties:
+            id: { type: string }
+            name: { type: string }
+            level:
+              type: [string, "null"]
+            goal:
+              type: [string, "null"]
+            notes:
+              type: [string, "null"]
+            email:
+              type: [string, "null"]
+              format: email
+            phone:
+              type: [string, "null"]
+            status:
+              $ref: "#/components/schemas/RecordStatus"
+            assignedTeacher:
+              oneOf:
+                - $ref: "#/components/schemas/NamedRef"
+                - { type: "null" }
+        contacts:
+          type: array
+          items:
+            $ref: "#/components/schemas/ParentContact"
+        enrolments:
+          type: array
+          items:
+            $ref: "#/components/schemas/Enrolment"
+        classes:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+            properties:
+              id: { type: string }
+              name: { type: string }
+              subject:
+                type: [string, "null"]
+              isGroup: { type: boolean }
+        sessions:
+          type: array
+          items:
+            $ref: "#/components/schemas/Session"
+        notes:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+        progress:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+        assignments:
+          type: array
+          items:
+            $ref: "#/components/schemas/AssignmentTarget"
+        messages:
+          type: array
+          items:
+            $ref: "#/components/schemas/Message"
+        fees:
+          oneOf:
+            - type: object
+              additionalProperties: true
+              required: [due, moneyCredit, lessonCredit, balance]
+              properties:
+                due: { type: integer }
+                moneyCredit: { type: integer }
+                lessonCredit: { type: integer }
+                balance: { type: integer }
+                charges:
+                  type: array
+                  items:
+                    $ref: "#/components/schemas/Charge"
+                credits:
+                  type: array
+                  items:
+                    type: object
+                    additionalProperties: true
+                payments:
+                  type: array
+                  items:
+                    $ref: "#/components/schemas/Payment"
+            - { type: "null" }
+
+    StudentPickerEntry:
+      type: object
+      required: [id, name, className, isOwn]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        className: { type: string }
+        level: { type: [string, "null"] }
+        isOwn: { type: boolean }
+
+    StudentPickerGroup:
+      type: object
+      additionalProperties: true
+      required: [id, name, subject, students]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        subject:
+          type: [string, "null"]
+        level:
+          type: [string, "null"]
+        mainTeacher:
+          oneOf:
+            - $ref: "#/components/schemas/NamedRef"
+            - { type: "null" }
+        isOwn: { type: boolean }
+        students:
+          type: array
+          items:
+            type: object
+            required: [id, name, className]
+            properties:
+              id: { type: string }
+              name: { type: string }
+              className: { type: string }
+              level:
+                type: [string, "null"]
+              isOwn: { type: boolean }
+
+    Class:
+      type: object
+      additionalProperties: true
+      required: [id, name, subject, status]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        subject: { type: [string, "null"] }
+        level: { type: [string, "null"] }
+        description: { type: [string, "null"] }
+        status:
+          $ref: "#/components/schemas/RecordStatus"
+        startDate: { type: [string, "null"], format: date-time }
+        endDate: { type: [string, "null"], format: date-time }
+        gradeId: { type: [string, "null"] }
+        mainTeacherId: { type: [string, "null"] }
+        tuitionType: { type: [string, "null"] }
+        tuitionAmount: { type: [integer, "null"] }
+        tuitionPeriodType: { type: [string, "null"] }
+        tuitionCredits: { type: [integer, "null"] }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+
+    ClassUpdateRequest:
+      type: object
+      minProperties: 1
+      additionalProperties: false
+      properties:
+        name: { type: string, minLength: 2, maxLength: 120 }
+        subject: { type: string, minLength: 1, maxLength: 100 }
+        gradeId:
+          type: [string, "null"]
+        mainTeacherId:
+          type: [string, "null"]
+        level:
+          type: [string, "null"]
+          maxLength: 80
+        description:
+          type: [string, "null"]
+          maxLength: 2000
+        startDate:
+          type: [string, "null"]
+          format: date-time
+        endDate:
+          type: [string, "null"]
+          format: date-time
+        status:
+          $ref: "#/components/schemas/RecordStatus"
+
+    ClassDetail:
+      allOf:
+        - $ref: "#/components/schemas/Class"
+        - type: object
+          required: [learners, enrolments, schedulePatterns, sessions, materials, documents, canManage, isManager]
+          properties:
+            grade:
+              oneOf:
+                - $ref: "#/components/schemas/Grade"
+                - { type: "null" }
+            mainTeacher:
+              oneOf:
+                - $ref: "#/components/schemas/StaffSummary"
+                - { type: "null" }
+            learners:
+              type: array
+              items:
+                type: object
+                additionalProperties: true
+                required: [learnerId, learner]
+                properties:
+                  learnerId: { type: string }
+                  learner:
+                    $ref: "#/components/schemas/StudentSummary"
+            enrolments:
+              type: array
+              items:
+                $ref: "#/components/schemas/Enrolment"
+            schedulePatterns:
+              type: array
+              items:
+                $ref: "#/components/schemas/SchedulePattern"
+            sessions:
+              type: array
+              items:
+                $ref: "#/components/schemas/Session"
+            materials:
+              type: array
+              items:
+                $ref: "#/components/schemas/Material"
+            documents:
+              type: array
+              items:
+                $ref: "#/components/schemas/LibraryFile"
+            gradeDocuments:
+              type: array
+              items:
+                $ref: "#/components/schemas/LibraryFile"
+            canManage: { type: boolean }
+            isManager: { type: boolean }
+
+    StaffSummary:
+      type: object
+      required: [id, name]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        email: { type: string, format: email }
+
+    GroupLearner:
+      type: object
+      additionalProperties: true
+      required: [groupId, learnerId]
+      properties:
+        groupId: { type: string }
+        learnerId: { type: string }
+        joinedAt: { type: string, format: date-time }
+
+    Grade:
+      type: object
+      additionalProperties: true
+      required: [id, name, status]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        description: { type: [string, "null"] }
+        status:
+          $ref: "#/components/schemas/RecordStatus"
+        tuitionType: { type: [string, "null"] }
+        tuitionAmount: { type: [integer, "null"] }
+        tuitionPeriodType: { type: [string, "null"] }
+        tuitionCredits: { type: [integer, "null"] }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+
+    GradeDetail:
+      allOf:
+        - $ref: "#/components/schemas/Grade"
+        - type: object
+          required: [isManager, classes, documents]
+          properties:
+            isManager: { type: boolean }
+            classes:
+              type: array
+              items:
+                type: object
+                additionalProperties: true
+                required: [id, name, status]
+                properties:
+                  id: { type: string }
+                  name: { type: string }
+                  subject: { type: [string, "null"] }
+                  status:
+                    $ref: "#/components/schemas/RecordStatus"
+                  mainTeacher:
+                    oneOf:
+                      - $ref: "#/components/schemas/StaffSummary"
+                      - { type: "null" }
+                  learners:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        learnerId: { type: string }
+                  enrolments:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        learnerId: { type: string }
+                  schedulePatterns:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: true
+                      required: [id, weekdays, startTime, endTime]
+                      properties:
+                        id: { type: string }
+                        weekdays:
+                          type: string
+                          pattern: "^[1-7](,[1-7])*$"
+                        startTime: { type: string, pattern: "^\\d{2}:\\d{2}$" }
+                        endTime: { type: string, pattern: "^\\d{2}:\\d{2}$" }
+            documents:
+              type: array
+              items:
+                $ref: "#/components/schemas/LibraryFile"
+
+    GradeUpdateRequest:
+      type: object
+      minProperties: 1
+      additionalProperties: false
+      properties:
+        name: { type: string, minLength: 1, maxLength: 80 }
+        description:
+          type: [string, "null"]
+          maxLength: 2000
+        status:
+          $ref: "#/components/schemas/RecordStatus"
+
+    TuitionPlan:
+      type: object
+      additionalProperties: true
+      properties:
+        id: { type: string }
+        type: { type: [string, "null"] }
+        amount: { type: [integer, "null"] }
+        periodType: { type: [string, "null"] }
+        credits: { type: [integer, "null"] }
+        expiresAt: { type: [string, "null"], format: date-time }
+        createdAt: { type: string, format: date-time }
+
+    TuitionSetupResult:
+      type: object
+      required: [plan, charge]
+      properties:
+        plan:
+          $ref: "#/components/schemas/TuitionPlan"
+        charge:
+          $ref: "#/components/schemas/Charge"
+        credit:
+          oneOf:
+            - type: object
+              additionalProperties: true
+            - { type: "null" }
+
+    Enrolment:
+      type: object
+      additionalProperties: true
+      required: [id, learnerId, status]
+      properties:
+        id: { type: string }
+        learnerId: { type: string }
+        groupId: { type: [string, "null"] }
+        teacherId: { type: [string, "null"] }
+        subject: { type: [string, "null"] }
+        level: { type: [string, "null"] }
+        status:
+          $ref: "#/components/schemas/RecordStatus"
+        startDate: { type: [string, "null"], format: date-time }
+        endDate: { type: [string, "null"], format: date-time }
+        firstChargeMode: { type: [string, "null"] }
+        firstChargeNote: { type: [string, "null"] }
+        learner:
+          $ref: "#/components/schemas/Student"
+        group:
+          oneOf:
+            - $ref: "#/components/schemas/NamedRef"
+            - { type: "null" }
+        teacher:
+          oneOf:
+            - $ref: "#/components/schemas/NamedRef"
+            - { type: "null" }
+        tuitionPlan:
+          oneOf:
+            - $ref: "#/components/schemas/TuitionPlan"
+            - { type: "null" }
+        createdAt: { type: string, format: date-time }
+
+    EnrolmentCreateRequest:
+      type: object
+      required: [learnerId]
+      properties:
+        learnerId: { type: string, minLength: 1 }
+        groupId:
+          type: [string, "null"]
+        teacherId:
+          type: [string, "null"]
+        subject:
+          type: [string, "null"]
+          maxLength: 100
+        level:
+          type: [string, "null"]
+          maxLength: 80
+        startDate: { type: string, format: date-time }
+        endDate:
+          type: [string, "null"]
+          format: date-time
+        tuitionType:
+          type: string
+          enum: [FIXED_PERIOD, PACKAGE]
+        amount: { type: integer, minimum: 0 }
+        periodType:
+          type: string
+          enum: [MONTH, TERM]
+        credits: { type: integer, minimum: 0 }
+        expiresAt:
+          type: [string, "null"]
+          format: date-time
+        firstChargeMode:
+          type: string
+          enum: [FULL, PRORATED, CUSTOM]
+        firstChargeAmount: { type: integer, minimum: 1 }
+        firstChargeNote:
+          type: [string, "null"]
+          maxLength: 500
+
+    EnrolmentUpdateRequest:
+      type: object
+      minProperties: 1
+      properties:
+        subject:
+          type: [string, "null"]
+          maxLength: 100
+        level:
+          type: [string, "null"]
+          maxLength: 80
+        teacherId:
+          type: [string, "null"]
+        startDate: { type: string, format: date-time }
+        endDate:
+          type: [string, "null"]
+          format: date-time
+
+    Session:
+      type: object
+      additionalProperties: true
+      required: [id, title, startsAt, endsAt, status]
+      properties:
+        id: { type: string }
+        title: { type: string }
+        startsAt: { type: string, format: date-time }
+        endsAt: { type: string, format: date-time }
+        status:
+          $ref: "#/components/schemas/SessionStatus"
+        location: { type: [string, "null"] }
+        groupId: { type: [string, "null"] }
+        teacherId: { type: [string, "null"] }
+        patternId: { type: [string, "null"] }
+        completedAt: { type: [string, "null"], format: date-time }
+        cancelledAt: { type: [string, "null"], format: date-time }
+        cancelledReason: { type: [string, "null"] }
+        teacher:
+          oneOf:
+            - $ref: "#/components/schemas/NamedRef"
+            - { type: "null" }
+        group:
+          oneOf:
+            - type: object
+              additionalProperties: true
+              properties:
+                id: { type: string }
+                name: { type: string }
+                subject: { type: [string, "null"] }
+            - { type: "null" }
+        participants:
+          type: array
+          items:
+            $ref: "#/components/schemas/AttendanceEntry"
+        covers:
+          type: array
+          items:
+            type: object
+            properties:
+              teacherId: { type: string }
+              teacher:
+                $ref: "#/components/schemas/NamedRef"
+        materials:
+          type: array
+          items:
+            $ref: "#/components/schemas/Material"
+        createdAt: { type: string, format: date-time }
+
+    SessionDetail:
+      allOf:
+        - $ref: "#/components/schemas/Session"
+        - type: object
+          required: [canEdit, isManager, notes, progress, assignments, credits, enrolments]
+          properties:
+            canEdit: { type: boolean }
+            isManager: { type: boolean }
+            notes:
+              type: array
+              items:
+                type: object
+                additionalProperties: true
+            progress:
+              type: array
+              items:
+                type: object
+                additionalProperties: true
+            assignments:
+              type: array
+              items:
+                $ref: "#/components/schemas/AssignmentTarget"
+            credits:
+              type: array
+              items:
+                type: object
+                additionalProperties: true
+            enrolments:
+              type: array
+              items:
+                $ref: "#/components/schemas/Enrolment"
+
+    SessionUpdateRequest:
+      type: object
+      minProperties: 1
+      additionalProperties: false
+      properties:
+        title: { type: string, minLength: 2, maxLength: 160 }
+        startsAt: { type: string, format: date-time }
+        endsAt: { type: string, format: date-time }
+        location:
+          type: [string, "null"]
+          maxLength: 160
+        groupId:
+          type: [string, "null"]
+        teacherId: { type: string }
+        status:
+          $ref: "#/components/schemas/SessionStatus"
+        learnerIds:
+          type: array
+          maxItems: 200
+          items: { type: string }
+        confirmRoster: { type: boolean }
+        reason:
+          type: [string, "null"]
+          maxLength: 500
+        makeUpForId:
+          type: [string, "null"]
+
+    AttendanceEntry:
+      type: object
+      additionalProperties: true
+      required: [learnerId, attendance]
+      properties:
+        learnerId: { type: string }
+        attendance:
+          $ref: "#/components/schemas/AttendanceStatus"
+        noticeGiven: { type: boolean }
+        feeEffect: { type: [string, "null"] }
+        feeDelta: { type: integer }
+        overrideEffect:
+          type: [string, "null"]
+          enum: [CONSUME, PRESERVE, NONE, null]
+        overrideReason:
+          type: [string, "null"]
+          maxLength: 500
+        markedAt: { type: [string, "null"], format: date-time }
+        learner:
+          $ref: "#/components/schemas/NamedRef"
+
+    AttendanceSaveRequest:
+      type: object
+      required: [entries]
+      properties:
+        entries:
+          type: array
+          minItems: 1
+          maxItems: 200
+          items:
+            $ref: "#/components/schemas/AttendanceEntry"
+        centreCancelled: { type: boolean }
+
+    AttendancePreviewEntry:
+      type: object
+      additionalProperties: true
+      required: [learnerId, name, attendance, savedEffect, hasPackage, remainingCredits, preview]
+      properties:
+        learnerId: { type: string }
+        name: { type: string }
+        attendance:
+          $ref: "#/components/schemas/AttendanceStatus"
+        savedEffect: { type: [string, "null"] }
+        hasPackage: { type: boolean }
+        remainingCredits: { type: integer }
+        preview:
+          type: object
+          required: [code, delta, label]
+          properties:
+            code: { type: string }
+            delta: { type: integer }
+            label: { type: string }
+
+    FeeSummary:
+      type: object
+      required: [id, name, hasEnrolment, classes, due, moneyCredit, lessonCredit, balance, overdue]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        hasEnrolment: { type: boolean }
+        classes:
+          type: array
+          items: { type: string }
+        due: { type: integer }
+        moneyCredit: { type: integer }
+        lessonCredit: { type: integer }
+        balance: { type: integer }
+        overdue: { type: boolean }
+
+    FeeDetail:
+      type: object
+      additionalProperties: true
+      required: [id, name, canManage, isManager, enrolments, charges, payments, creditEntries]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        canManage: { type: boolean }
+        isManager: { type: boolean }
+        enrolments:
+          type: array
+          items:
+            $ref: "#/components/schemas/Enrolment"
+        charges:
+          type: array
+          items:
+            $ref: "#/components/schemas/Charge"
+        payments:
+          type: array
+          items:
+            $ref: "#/components/schemas/Payment"
+        creditEntries:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+
+    Charge:
+      type: object
+      additionalProperties: true
+      required: [id, learnerId, description, amount, status]
+      properties:
+        id: { type: string }
+        learnerId: { type: string }
+        enrolmentId: { type: [string, "null"] }
+        description: { type: string }
+        amount: { type: integer }
+        status:
+          type: string
+          enum: [OPEN, PARTIAL, PAID, CANCELLED]
+        source: { type: [string, "null"] }
+        note: { type: [string, "null"] }
+        dueAt: { type: [string, "null"], format: date-time }
+        createdAt: { type: string, format: date-time }
+
+    ChargeCreateRequest:
+      type: object
+      required: [learnerId, description, amount]
+      properties:
+        learnerId: { type: string }
+        enrolmentId:
+          type: [string, "null"]
+        description: { type: string, minLength: 1, maxLength: 160 }
+        amount: { type: integer, minimum: 1 }
+        dueAt:
+          type: [string, "null"]
+          format: date-time
+        source:
+          type: [string, "null"]
+          maxLength: 40
+        note:
+          type: [string, "null"]
+          maxLength: 1000
+
+    Payment:
+      type: object
+      additionalProperties: true
+      required: [id, amount, method]
+      properties:
+        id: { type: string }
+        learnerId: { type: string }
+        amount: { type: integer }
+        method:
+          $ref: "#/components/schemas/PaymentMethod"
+        reference: { type: [string, "null"] }
+        note: { type: [string, "null"] }
+        recordedAt: { type: string, format: date-time }
+        reversedAt: { type: [string, "null"], format: date-time }
+        reversalReason: { type: [string, "null"] }
+        proofFileName: { type: [string, "null"] }
+        proofContentType: { type: [string, "null"] }
+        allocations:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+            properties:
+              id: { type: string }
+              chargeId: { type: string }
+              amount: { type: integer }
+
+    PaymentCreateRequest:
+      type: object
+      required: [learnerId, amount, method]
+      properties:
+        learnerId: { type: string }
+        amount: { type: integer, minimum: 1 }
+        method:
+          $ref: "#/components/schemas/PaymentMethod"
+        reference:
+          type: [string, "null"]
+          maxLength: 120
+        note:
+          type: [string, "null"]
+          maxLength: 1000
+        allocations:
+          type: array
+          maxItems: 50
+          items:
+            type: object
+            required: [chargeId, amount]
+            properties:
+              chargeId: { type: string }
+              amount: { type: integer, minimum: 1 }
+
+    ReasonRequest:
+      type: object
+      required: [reason]
+      properties:
+        reason: { type: string, minLength: 1, maxLength: 500 }
+
+    Message:
+      type: object
+      additionalProperties: true
+      required: [id, type, subject, body, channel, status]
+      properties:
+        id: { type: string }
+        type:
+          $ref: "#/components/schemas/MessageType"
+        subject: { type: string }
+        body: { type: string }
+        channel:
+          $ref: "#/components/schemas/MessageChannel"
+        status:
+          $ref: "#/components/schemas/MessageStatus"
+        authorId: { type: string }
+        createdAt: { type: string, format: date-time }
+        sentAt: { type: [string, "null"], format: date-time }
+        author:
+          $ref: "#/components/schemas/MessageAuthor"
+        recipients:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+            properties:
+              id: { type: string }
+              learnerId: { type: string }
+              parentContactId: { type: string }
+              deliveryStatus: { type: string }
+
+    MessageAuthor:
+      type: object
+      required: [name]
+      properties:
+        id: { type: string }
+        name: { type: string }
+
+    MessageCreateRequest:
+      type: object
+      required: [type, subject, body, recipientIds, learnerIds]
+      properties:
+        type:
+          $ref: "#/components/schemas/MessageType"
+        subject: { type: string, minLength: 1, maxLength: 160 }
+        body: { type: string, minLength: 1, maxLength: 10000 }
+        channel:
+          type: string
+          enum: [EMAIL, COPY]
+          default: EMAIL
+        recipientIds:
+          type: array
+          minItems: 1
+          items: { type: string }
+        learnerIds:
+          type: array
+          minItems: 1
+          items: { type: string }
+        send: { type: boolean }
+
+    ParentContact:
+      type: object
+      additionalProperties: true
+      required: [id, learnerId, name, relationship, isPrimary, receivesUpdates]
+      properties:
+        id: { type: string }
+        learnerId: { type: string }
+        name: { type: string }
+        relationship: { type: string }
+        email: { type: [string, "null"], format: email }
+        phone: { type: [string, "null"] }
+        isPrimary: { type: boolean }
+        receivesUpdates: { type: boolean }
+        createdAt: { type: string, format: date-time }
+
+    MessageContact:
+      type: object
+      required: [id, name, relationship, isPrimary, receivesUpdates]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        role: { type: string }
+        relationship: { type: string }
+        email: { type: [string, "null"], format: email }
+        phone: { type: [string, "null"] }
+        isPrimary: { type: boolean }
+        receivesUpdates: { type: boolean }
+
+    ParentContactCreateRequest:
+      type: object
+      required: [learnerId, name]
+      properties:
+        learnerId: { type: string }
+        name: { type: string, minLength: 1, maxLength: 120 }
+        relationship: { type: string, maxLength: 60 }
+        email:
+          type: [string, "null"]
+          format: email
+        phone:
+          type: [string, "null"]
+          maxLength: 40
+        isPrimary: { type: boolean }
+        receivesUpdates: { type: boolean }
+
+    ParentContactUpdateRequest:
+      type: object
+      minProperties: 1
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
+        relationship: { type: string, maxLength: 60 }
+        email:
+          type: [string, "null"]
+          format: email
+        phone:
+          type: [string, "null"]
+          maxLength: 40
+        isPrimary: { type: boolean }
+        receivesUpdates: { type: boolean }
+
+    Material:
+      type: object
+      additionalProperties: true
+      required: [id, title]
+      properties:
+        id: { type: string }
+        title: { type: string }
+        url: { type: [string, "null"], format: uri }
+        sessionId: { type: [string, "null"] }
+        groupId: { type: [string, "null"] }
+        documentId: { type: [string, "null"] }
+        uploadedById: { type: string }
+        createdAt: { type: string, format: date-time }
+
+    MaterialCreateRequest:
+      type: object
+      required: [title]
+      properties:
+        title: { type: string, minLength: 1, maxLength: 160 }
+        url:
+          type: [string, "null"]
+          format: uri
+        sessionId:
+          type: [string, "null"]
+        groupId:
+          type: [string, "null"]
+        documentId:
+          type: [string, "null"]
+
+    LibraryFile:
+      type: object
+      additionalProperties: true
+      required: [id, title, fileName, contentType, size, createdAt]
+      properties:
+        id: { type: string }
+        title: { type: string }
+        description: { type: [string, "null"] }
+        fileName: { type: string }
+        contentType: { type: string }
+        size: { type: integer }
+        createdAt: { type: string, format: date-time }
+
+    LibraryClassRef:
+      type: object
+      required: [id, name]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        grade:
+          oneOf:
+            - type: object
+              required: [name]
+              properties:
+                id: { type: string }
+                name: { type: string }
+            - { type: "null" }
+
+    LibraryDocument:
+      type: object
+      additionalProperties: true
+      required: [id, title, scope]
+      properties:
+        id: { type: string }
+        title: { type: string }
+        description: { type: [string, "null"] }
+        scope:
+          type: string
+          enum: [COMMON, GRADE, CLASS]
+        fileName: { type: string }
+        contentType: { type: string }
+        size: { type: integer }
+        createdAt: { type: string, format: date-time }
+        grade:
+          oneOf:
+            - $ref: "#/components/schemas/NamedRef"
+            - { type: "null" }
+        group:
+          oneOf:
+            - $ref: "#/components/schemas/NamedRef"
+            - { type: "null" }
+
+    LibraryUploadRequest:
+      type: object
+      required: [title, scope, file]
+      properties:
+        title: { type: string, minLength: 2, maxLength: 140 }
+        description: { type: string, maxLength: 1000 }
+        scope:
+          type: string
+          enum: [COMMON, GRADE, CLASS]
+        gradeId: { type: string }
+        groupId: { type: string }
+        file:
+          type: string
+          format: binary
+
+    SchedulePattern:
+      type: object
+      additionalProperties: true
+      required: [id, groupId, weekdays, startTime, endTime, timezone, active]
+      properties:
+        id: { type: string }
+        groupId: { type: string }
+        weekdays:
+          type: string
+          pattern: "^[1-7](,[1-7])*$"
+          description: Comma-separated weekdays (1=Monday, 7=Sunday), as stored.
+        startTime: { type: string, pattern: "^\\d{2}:\\d{2}$" }
+        endTime: { type: string, pattern: "^\\d{2}:\\d{2}$" }
+        effectiveFrom: { type: string, format: date-time }
+        effectiveTo: { type: [string, "null"], format: date-time }
+        timezone: { type: string }
+        active: { type: boolean }
+        exceptions:
+          type: array
+          items:
+            $ref: "#/components/schemas/ScheduleException"
+
+    SchedulePatternCreateRequest:
+      type: object
+      required: [groupId, weekdays, startTime, endTime, effectiveFrom]
+      properties:
+        groupId: { type: string, minLength: 1 }
+        weekdays:
+          type: array
+          minItems: 1
+          items:
+            type: integer
+            minimum: 1
+            maximum: 7
+        startTime: { type: string, pattern: "^\\d{2}:\\d{2}$" }
+        endTime: { type: string, pattern: "^\\d{2}:\\d{2}$" }
+        effectiveFrom: { type: string, format: date-time }
+        effectiveTo:
+          type: [string, "null"]
+          format: date-time
+        timezone: { type: string, maxLength: 80 }
+
+    SchedulePatternUpdateRequest:
+      type: object
+      minProperties: 1
+      properties:
+        weekdays:
+          type: array
+          minItems: 1
+          items:
+            type: integer
+            minimum: 1
+            maximum: 7
+        startTime: { type: string, pattern: "^\\d{2}:\\d{2}$" }
+        endTime: { type: string, pattern: "^\\d{2}:\\d{2}$" }
+        effectiveFrom: { type: string, format: date-time }
+        effectiveTo:
+          type: [string, "null"]
+          format: date-time
+        timezone: { type: string, maxLength: 80 }
+
+    ScheduleException:
+      type: object
+      additionalProperties: true
+      required: [id, patternId, date]
+      properties:
+        id: { type: string }
+        patternId: { type: string }
+        date: { type: string, format: date-time }
+        reason: { type: [string, "null"] }
+
+    ScheduleExceptionRequest:
+      type: object
+      required: [date]
+      properties:
+        date: { type: string, format: date-time }
+        reason:
+          type: [string, "null"]
+          maxLength: 300
+
+    Transfer:
+      type: object
+      additionalProperties: true
+      required: [id, status]
+      properties:
+        id: { type: string }
+        status:
+          $ref: "#/components/schemas/TransferStatus"
+        scope:
+          type: string
+          enum: [CLASS, ENROLMENT]
+        groupId: { type: [string, "null"] }
+        enrolmentId: { type: [string, "null"] }
+        learnerId: { type: [string, "null"] }
+        requesterId: { type: string }
+        targetTeacherId: { type: string }
+        message: { type: [string, "null"] }
+        responseMessage: { type: [string, "null"] }
+        createdAt: { type: string, format: date-time }
+        respondedAt: { type: [string, "null"], format: date-time }
+        learner:
+          oneOf:
+            - $ref: "#/components/schemas/StudentSummary"
+            - { type: "null" }
+        group:
+          oneOf:
+            - $ref: "#/components/schemas/NamedRef"
+            - { type: "null" }
+        requester:
+          $ref: "#/components/schemas/NamedRef"
+        targetTeacher:
+          $ref: "#/components/schemas/NamedRef"
+
+    TransferCreateRequest:
+      type: object
+      required: [targetTeacherId]
+      properties:
+        scope:
+          type: string
+          enum: [CLASS, ENROLMENT]
+          default: CLASS
+        groupId:
+          type: [string, "null"]
+        enrolmentId:
+          type: [string, "null"]
+        learnerId:
+          type: [string, "null"]
+        targetTeacherId: { type: string, minLength: 1 }
+        message: { type: string, maxLength: 500 }
+        direct: { type: boolean }
+
+    TransferResponseRequest:
+      type: object
+      required: [action]
+      properties:
+        action:
+          type: string
+          enum: [accept, decline, cancel]
+        responseMessage: { type: string, maxLength: 500 }
+
+    TransferTargetClass:
+      type: object
+      additionalProperties: true
+      required: [id, name, subject]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        subject: { type: [string, "null"] }
+        _count:
+          type: object
+          properties:
+            enrolments: { type: integer }
+
+    TransferTargetEnrolment:
+      type: object
+      additionalProperties: true
+      required: [id]
+      properties:
+        id: { type: string }
+        subject: { type: [string, "null"] }
+        groupId: { type: [string, "null"] }
+        learner:
+          $ref: "#/components/schemas/NamedRef"
+        group:
+          oneOf:
+            - $ref: "#/components/schemas/NamedRef"
+            - { type: "null" }
+        teacher:
+          oneOf:
+            - $ref: "#/components/schemas/NamedRef"
+            - { type: "null" }
+
+    Assignment:
+      type: object
+      additionalProperties: true
+      required: [id, title, status]
+      properties:
+        id: { type: string }
+        title: { type: string }
+        description: { type: [string, "null"] }
+        status:
+          $ref: "#/components/schemas/AssignmentStatus"
+        dueAt: { type: [string, "null"], format: date-time }
+        completedAt: { type: [string, "null"], format: date-time }
+        learnerId: { type: [string, "null"] }
+        groupId: { type: [string, "null"] }
+        learner:
+          oneOf:
+            - $ref: "#/components/schemas/NamedRef"
+            - { type: "null" }
+        group:
+          oneOf:
+            - $ref: "#/components/schemas/NamedRef"
+            - { type: "null" }
+        targets:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+            properties:
+              id: { type: string }
+              learnerId: { type: string }
+              status:
+                $ref: "#/components/schemas/AssignmentStatus"
+        createdAt: { type: string, format: date-time }
+
+    AssignmentTarget:
+      type: object
+      additionalProperties: true
+      required: [id, assignmentId, learnerId, status]
+      properties:
+        id: { type: string }
+        assignmentId: { type: string }
+        learnerId: { type: string }
+        status:
+          $ref: "#/components/schemas/AssignmentStatus"
+        completedAt: { type: [string, "null"], format: date-time }
+        createdAt: { type: string, format: date-time }
+        assignment:
+          $ref: "#/components/schemas/Assignment"
+        learner:
+          $ref: "#/components/schemas/NamedRef"
+
+    AssignmentUpdateRequest:
+      type: object
+      minProperties: 1
+      additionalProperties: true
+      properties:
+        title: { type: string, minLength: 2, maxLength: 160 }
+        description:
+          type: [string, "null"]
+          maxLength: 2000
+        dueAt:
+          type: [string, "null"]
+          format: date-time
+        status:
+          $ref: "#/components/schemas/AssignmentStatus"
+        completedAt:
+          type: [string, "null"]
+          format: date-time
+        learnerIds:
+          type: array
+          items: { type: string }
+
+    AuditEvent:
+      type: object
+      additionalProperties: true
+      required: [id, action, entityType, entityId, createdAt]
+      properties:
+        id: { type: string }
+        action: { type: string }
+        entityType: { type: string }
+        entityId: { type: string }
+        actorId: { type: string }
+        reason: { type: [string, "null"] }
+        before: { type: [object, "null"], additionalProperties: true }
+        after: { type: [object, "null"], additionalProperties: true }
+        createdAt: { type: string, format: date-time }
+        actor:
+          type: object
+          properties:
+            name: { type: string }
+
+    SettingsUpdateRequest:
+      type: object
+      minProperties: 1
+      additionalProperties: false
+      properties:
+        name: { type: string, minLength: 2, maxLength: 120 }
+        mode:
+          type: string
+          enum: [SOLO, TEAM, MANAGED]
+        timezone: { type: string, maxLength: 80 }
+        currency: { type: string, pattern: "^[A-Za-z]{3}$" }
+        locale:
+          type: string
+          enum: [en, vi]
+        passwordMinLength: { type: integer, minimum: 6, maximum: 128 }
+        passwordRequireUppercase: { type: boolean }
+        passwordRequireLowercase: { type: boolean }
+        passwordRequireNumber: { type: boolean }
+        passwordRequireSpecial: { type: boolean }
+
+    SetupRequest:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, minLength: 2, maxLength: 120 }
+        mode:
+          type: string
+          enum: [SOLO, TEAM, MANAGED]
+        timezone: { type: string, maxLength: 80 }
+        currency: { type: string, pattern: "^[A-Za-z]{3}$" }
+        locale:
+          type: string
+          enum: [en, vi]
+
+    RecurringTuitionRequest:
+      type: object
+      required: [targetType, targetId, tuitionType]
+      properties:
+        targetType:
+          type: string
+          enum: [CLASS, GRADE]
+        targetId: { type: string, minLength: 1 }
+        tuitionType:
+          type: [string, "null"]
+          enum: [FIXED_PERIOD, PACKAGE, null]
+        tuitionAmount: { type: [integer, "null"], minimum: 1 }
+        tuitionPeriodType:
+          type: [string, "null"]
+          enum: [MONTH, TERM, null]
+        tuitionCredits: { type: [integer, "null"], minimum: 1 }
+        generateCharges: { type: boolean }
+        chargeDescription: { type: string, minLength: 1, maxLength: 160 }
+        dueAt: { type: [string, "null"], format: date-time }
+
+    ResourceRecord:
+      type: object
+      additionalProperties: true

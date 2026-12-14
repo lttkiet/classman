@@ -3,11 +3,11 @@ import { createResource, listResource } from "@/lib/api";
 import { jsonError, readJson } from "@/lib/http";
 import { requireWorkspace } from "@/lib/workspace";
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
-    return NextResponse.json({ data: await listResource(await requireWorkspace(), "learners") });
+    return NextResponse.json(await listResource(await requireWorkspace(), "learners", request));
   } catch (error) {
-    return jsonError(error);
+    return jsonError(error, request);
   }
 }
 
@@ -16,6 +16,6 @@ export async function POST(request: Request) {
     const record = await createResource(await requireWorkspace(), "learners", await readJson(request));
     return NextResponse.json({ data: record }, { status: 201 });
   } catch (error) {
-    return jsonError(error);
+    return jsonError(error, request);
   }
 }

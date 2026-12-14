@@ -31,12 +31,50 @@ export async function POST(request: Request) {
       throw new WorkspaceError("Incorrect password.", 403);
     }
 
-    const [center, grades, classes, students, sessions] = await Promise.all([
+    const [
+      center,
+      grades,
+      classes,
+      students,
+      sessions,
+      enrolments,
+      tuitionPlans,
+      charges,
+      payments,
+      creditEntries,
+      parentContacts,
+      messages,
+      auditEvents,
+    ] = await Promise.all([
       db.center.findUnique({ where: { id: ctx.center.id } }),
       db.grade.findMany({ where: { centerId: ctx.center.id } }),
       db.teachingGroup.findMany({ where: { centerId: ctx.center.id } }),
       db.learner.findMany({ where: { centerId: ctx.center.id } }),
       db.teachingSession.findMany({ where: { centerId: ctx.center.id } }),
+      db.enrolment.findMany({ where: { centerId: ctx.center.id } }),
+      db.tuitionPlan.findMany({ where: { centerId: ctx.center.id } }),
+      db.charge.findMany({ where: { centerId: ctx.center.id } }),
+      db.payment.findMany({
+        where: { centerId: ctx.center.id },
+        select: {
+          id: true,
+          learnerId: true,
+          amount: true,
+          method: true,
+          reference: true,
+          note: true,
+          recordedById: true,
+          recordedAt: true,
+          reversedAt: true,
+          reversalReason: true,
+          proofFileName: true,
+          createdAt: true,
+        },
+      }),
+      db.creditEntry.findMany({ where: { centerId: ctx.center.id } }),
+      db.parentContact.findMany({ where: { centerId: ctx.center.id } }),
+      db.message.findMany({ where: { centerId: ctx.center.id }, include: { recipients: true } }),
+      db.auditEvent.findMany({ where: { centerId: ctx.center.id }, orderBy: { createdAt: "desc" }, take: 5000 }),
     ]);
 
     await recordAudit({
@@ -54,6 +92,14 @@ export async function POST(request: Request) {
       classes,
       students,
       sessions,
+      enrolments,
+      tuitionPlans,
+      charges,
+      payments,
+      creditEntries,
+      parentContacts,
+      messages,
+      auditEvents,
     };
     return new NextResponse(JSON.stringify(payload, null, 2), {
       status: 200,
@@ -63,6 +109,6 @@ export async function POST(request: Request) {
       },
     });
   } catch (error) {
-    return jsonError(error);
+    return jsonError(error, request);
   }
 }

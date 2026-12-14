@@ -4,6 +4,7 @@ import { isManager } from "@/lib/access";
 import { sessionAccessWhere } from "@/lib/access-scope";
 import { recordAudit } from "@/lib/audit";
 import { jsonError, readJson } from "@/lib/http";
+import { libraryVisibilityWhere } from "@/lib/library-access";
 import { materialSchema } from "@/lib/validation";
 import { requireWorkspace, WorkspaceError } from "@/lib/workspace";
 
@@ -24,7 +25,10 @@ export async function POST(request: Request) {
       if (!manager && group.mainTeacherId !== ctx.user.id) throw new WorkspaceError("Only the class main teacher or a manager can add class materials.", 403);
     }
     if (data.documentId) {
-      const document = await db.libraryDocument.findFirst({ where: { id: data.documentId, centerId: ctx.center.id }, select: { id: true } });
+      const document = await db.libraryDocument.findFirst({
+        where: { id: data.documentId, centerId: ctx.center.id, ...libraryVisibilityWhere(ctx.membership.role, ctx.user.id) },
+        select: { id: true },
+      });
       if (!document) throw new WorkspaceError("Library document not found.", 404);
     }
     const material = await db.material.create({
@@ -41,6 +45,6 @@ export async function POST(request: Request) {
     await recordAudit({ centerId: ctx.center.id, actorId: ctx.user.id, entityType: "Material", entityId: material.id, action: "material.added", after: { title: material.title, sessionId: material.sessionId, groupId: material.groupId, url: material.url } });
     return NextResponse.json({ data: material }, { status: 201 });
   } catch (error) {
-    return jsonError(error);
+    return jsonError(error, request);
   }
 }

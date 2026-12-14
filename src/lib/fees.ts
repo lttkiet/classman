@@ -1,10 +1,12 @@
 import { ChargeStatus, Prisma } from "@prisma/client";
 import { z } from "zod";
 import { db } from "@/lib/db";
+import { advisoryXactLock } from "@/lib/db-lock";
 import { WorkspaceContext, WorkspaceError } from "@/lib/workspace";
 import { isManager } from "@/lib/access";
 import { learnerAccessWhere } from "@/lib/access-scope";
 import { recordAudit } from "@/lib/audit";
+import { paginated, parsePagination, readDateParam, readEnumParam, readStringParam } from "@/lib/pagination";
 import { chargeSchema, paymentSchema, tuitionSetupSchema } from "@/lib/validation";
 
 type Tx = Prisma.TransactionClient;
@@ -25,20 +27,39 @@ export async function assertCanManageFees(ctx: WorkspaceContext, learnerId: stri
   return learner;
 }
 
-export async function listFeeStudents(ctx: WorkspaceContext) {
-  const where: Prisma.LearnerWhereInput = { centerId: ctx.center.id, status: "ACTIVE" };
-  if (!isManager(ctx.membership.role)) Object.assign(where, learnerAccessWhere(ctx.user.id));
-  const learners = await db.learner.findMany({
-    where,
-    orderBy: { name: "asc" },
-    include: {
-      enrolments: { where: { status: "ACTIVE" }, include: { tuitionPlan: true, group: { select: { id: true, name: true } } } },
-      charges: { where: { status: { not: "CANCELLED" } }, include: { allocations: { include: { payment: { select: { reversedAt: true } } } } } },
-      creditEntries: true,
-      payments: { where: { reversedAt: null }, select: { amount: true } },
-    },
-  });
-  return learners.map((learner) => {
+export async function listFeeStudents(ctx: WorkspaceContext, request?: Request) {
+  const filters: Prisma.LearnerWhereInput[] = [{ status: "ACTIVE" }];
+  if (!isManager(ctx.membership.role)) filters.push(learnerAccessWhere(ctx.user.id));
+  const q = readStringParam(request, "q", 80);
+  if (q) {
+    filters.push({
+      OR: [
+        { name: { contains: q, mode: "insensitive" } },
+        { email: { contains: q, mode: "insensitive" } },
+      ],
+    });
+  }
+  const where: Prisma.LearnerWhereInput = {
+    centerId: ctx.center.id,
+    AND: filters,
+  };
+  const pagination = parsePagination(request, { defaultPageSize: 50, maxPageSize: 200 });
+  const [learners, total] = await Promise.all([
+    db.learner.findMany({
+      where,
+      orderBy: { name: "asc" },
+      skip: pagination.skip,
+      take: pagination.take,
+      include: {
+        enrolments: { where: { status: "ACTIVE" }, include: { tuitionPlan: true, group: { select: { id: true, name: true } } } },
+        charges: { where: { status: { not: "CANCELLED" } }, include: { allocations: { include: { payment: { select: { reversedAt: true } } } } } },
+        creditEntries: true,
+        payments: { where: { reversedAt: null }, select: { amount: true } },
+      },
+    }),
+    db.learner.count({ where }),
+  ]);
+  const rows = learners.map((learner) => {
     const due = learner.charges.reduce((total, charge) => {
       const paid = charge.allocations.filter((allocation) => !allocation.payment.reversedAt).reduce((sum, allocation) => sum + allocation.amount, 0);
       return total + Math.max(0, charge.amount - paid);
@@ -60,6 +81,7 @@ export async function listFeeStudents(ctx: WorkspaceContext) {
       }),
     };
   });
+  return paginated(rows, total, pagination);
 }
 
 export async function getLearnerFees(ctx: WorkspaceContext, learnerId: string) {
@@ -99,6 +121,113 @@ export async function getLearnerFees(ctx: WorkspaceContext, learnerId: string) {
   return { ...learner, canManage: true, isManager: isManagerUser };
 }
 
+export async function listPayments(ctx: WorkspaceContext, request?: Request) {
+  const filters: Prisma.PaymentWhereInput[] = [];
+  if (!isManager(ctx.membership.role)) filters.push({ learner: learnerAccessWhere(ctx.user.id) });
+
+  const learnerId = readStringParam(request, "learnerId", 80);
+  if (learnerId) filters.push({ learnerId });
+  const method = readEnumParam(request, "method", ["CASH", "BANK_TRANSFER", "OTHER"] as const);
+  if (method) filters.push({ method });
+  const reversed = readEnumParam(request, "reversed", ["true", "false"] as const);
+  if (reversed) filters.push({ reversedAt: reversed === "true" ? { not: null } : null });
+  const from = readDateParam(request, "from");
+  const to = readDateParam(request, "to");
+  if (from) filters.push({ recordedAt: { gte: from } });
+  if (to) filters.push({ recordedAt: { lte: to } });
+
+  const where: Prisma.PaymentWhereInput = {
+    centerId: ctx.center.id,
+    ...(filters.length ? { AND: filters } : {}),
+  };
+  const pagination = parsePagination(request, { defaultPageSize: 50, maxPageSize: 200 });
+  const [rows, total] = await Promise.all([
+    db.payment.findMany({
+      where,
+      orderBy: { recordedAt: "desc" },
+      skip: pagination.skip,
+      take: pagination.take,
+      select: {
+        id: true,
+        learnerId: true,
+        amount: true,
+        method: true,
+        reference: true,
+        note: true,
+        recordedAt: true,
+        reversedAt: true,
+        reversalReason: true,
+        proofFileName: true,
+        learner: { select: { id: true, name: true } },
+        recordedBy: { select: { id: true, name: true } },
+        allocations: {
+          select: {
+            amount: true,
+            charge: { select: { id: true, description: true, amount: true } },
+          },
+        },
+      },
+    }),
+    db.payment.count({ where }),
+  ]);
+  return paginated(rows, total, pagination);
+}
+
+export async function listCharges(ctx: WorkspaceContext, request?: Request) {
+  const filters: Prisma.ChargeWhereInput[] = [];
+  if (!isManager(ctx.membership.role)) filters.push({ learner: learnerAccessWhere(ctx.user.id) });
+
+  const learnerId = readStringParam(request, "learnerId", 80);
+  if (learnerId) filters.push({ learnerId });
+  const source = readStringParam(request, "source", 40);
+  if (source) filters.push({ source });
+  const status = readEnumParam(request, "status", ["OPEN", "PARTIAL", "PAID", "CANCELLED"] as const);
+  if (status) filters.push({ status });
+  const q = readStringParam(request, "q", 80);
+  if (q) filters.push({ description: { contains: q, mode: "insensitive" } });
+  const dueFrom = readDateParam(request, "dueFrom");
+  const dueTo = readDateParam(request, "dueTo");
+  if (dueFrom) filters.push({ dueAt: { gte: dueFrom } });
+  if (dueTo) filters.push({ dueAt: { lte: dueTo } });
+  const overdue = readEnumParam(request, "overdue", ["true", "false"] as const);
+  if (overdue === "true") {
+    filters.push({ dueAt: { lt: new Date() }, status: { in: ["OPEN", "PARTIAL"] } });
+  } else if (overdue === "false") {
+    filters.push({ OR: [{ dueAt: null }, { dueAt: { gte: new Date() } }, { status: { in: ["PAID", "CANCELLED"] } }] });
+  }
+
+  const where: Prisma.ChargeWhereInput = {
+    centerId: ctx.center.id,
+    ...(filters.length ? { AND: filters } : {}),
+  };
+  const pagination = parsePagination(request, { defaultPageSize: 50, maxPageSize: 200 });
+  const [rows, total] = await Promise.all([
+    db.charge.findMany({
+      where,
+      orderBy: { createdAt: "desc" },
+      skip: pagination.skip,
+      take: pagination.take,
+      select: {
+        id: true,
+        learnerId: true,
+        enrolmentId: true,
+        description: true,
+        amount: true,
+        dueAt: true,
+        status: true,
+        source: true,
+        note: true,
+        createdAt: true,
+        cancelledAt: true,
+        cancelledReason: true,
+        learner: { select: { id: true, name: true } },
+      },
+    }),
+    db.charge.count({ where }),
+  ]);
+  return paginated(rows, total, pagination);
+}
+
 function chargePaid(charge: { amount: number; allocations: { amount: number; payment: { reversedAt: Date | null } }[] }) {
   return charge.allocations.filter((allocation) => !allocation.payment.reversedAt).reduce((sum, allocation) => sum + allocation.amount, 0);
 }
@@ -117,13 +246,15 @@ export async function recordPayment(
   ctx: WorkspaceContext,
   input: unknown,
   proof?: { fileName: string; contentType: string; data: Uint8Array },
+  existingTx?: Tx,
 ) {
   const parsed = paymentSchema.safeParse(input);
   if (!parsed.success) throw new WorkspaceError(parsed.error.issues[0]?.message ?? "Invalid payment.", 422);
   const data = parsed.data;
   await assertCanManageFees(ctx, data.learnerId);
 
-  return db.$transaction(async (tx) => {
+  const run = async (tx: Tx) => {
+    await advisoryXactLock(tx, `fees:learner:${ctx.center.id}:${data.learnerId}`);
     const charges = await tx.charge.findMany({
       where: { id: { in: (data.allocations ?? []).map((allocation) => allocation.chargeId) }, centerId: ctx.center.id, learnerId: data.learnerId },
       include: { allocations: { include: { payment: { select: { reversedAt: true } } } } },
@@ -188,31 +319,45 @@ export async function recordPayment(
       after: { amount: data.amount, method: data.method, allocations: data.allocations ?? [], remainder },
     }, tx);
     return { payment, remainder };
-  });
+  };
+  return existingTx ? run(existingTx) : db.$transaction(run);
 }
 
-export async function reversePayment(ctx: WorkspaceContext, paymentId: string, reason: string) {
+export async function reversePayment(
+  ctx: WorkspaceContext,
+  paymentId: string,
+  reason: string,
+  existingTx?: Tx,
+) {
   if (!reason.trim()) throw new WorkspaceError("A reason is required to reverse a payment.", 422);
   const existing = await db.payment.findFirst({ where: { id: paymentId, centerId: ctx.center.id }, include: { allocations: true } });
   if (!existing) throw new WorkspaceError("Payment not found.", 404);
   if (existing.reversedAt) throw new WorkspaceError("This payment has already been reversed.", 409);
   await assertCanManageFees(ctx, existing.learnerId);
-  return db.$transaction(async (tx) => {
+
+  const run = async (tx: Tx) => {
+    await advisoryXactLock(tx, `fees:payment:${ctx.center.id}:${paymentId}`);
+    const fresh = await tx.payment.findFirst({
+      where: { id: paymentId, centerId: ctx.center.id },
+      include: { allocations: true },
+    });
+    if (!fresh) throw new WorkspaceError("Payment not found.", 404);
+    if (fresh.reversedAt) throw new WorkspaceError("This payment has already been reversed.", 409);
     const payment = await tx.payment.update({ where: { id: paymentId }, data: { reversedAt: new Date(), reversalReason: reason.trim() } });
     // A payment may have left an unallocated remainder as store credit. Reversing
     // the payment must release only that credit, never the allocated portion.
     const remainderCredit = await tx.creditEntry.findFirst({
       where: {
         centerId: ctx.center.id,
-        learnerId: existing.learnerId,
+        learnerId: fresh.learnerId,
         kind: "MONEY",
-        reason: `Unallocated payment received ${existing.id}`,
+        reason: `Unallocated payment received ${fresh.id}`,
       },
     });
     if (remainderCredit && remainderCredit.remaining > 0) {
       await tx.creditEntry.update({ where: { id: remainderCredit.id }, data: { remaining: 0 } });
     }
-    await refreshChargeStatuses(tx, existing.allocations.map((allocation) => allocation.chargeId));
+    await refreshChargeStatuses(tx, fresh.allocations.map((allocation) => allocation.chargeId));
     await recordAudit({
       centerId: ctx.center.id,
       actorId: ctx.user.id,
@@ -220,43 +365,62 @@ export async function reversePayment(ctx: WorkspaceContext, paymentId: string, r
       entityId: paymentId,
       action: "payment.reversed",
       reason: reason.trim(),
-      before: { amount: existing.amount },
+      before: { amount: fresh.amount },
     }, tx);
     return payment;
-  });
+  };
+  return existingTx ? run(existingTx) : db.$transaction(run);
 }
 
-export async function createCharge(ctx: WorkspaceContext, input: unknown) {
+export async function createCharge(
+  ctx: WorkspaceContext,
+  input: unknown,
+  existingTx?: Tx,
+) {
   const parsed = chargeSchema.safeParse(input);
   if (!parsed.success) throw new WorkspaceError(parsed.error.issues[0]?.message ?? "Invalid charge.", 422);
   await assertCanManageFees(ctx, parsed.data.learnerId);
-  if (parsed.data.enrolmentId) {
-    const enrolment = await db.enrolment.findFirst({ where: { id: parsed.data.enrolmentId, centerId: ctx.center.id, learnerId: parsed.data.learnerId } });
-    if (!enrolment) throw new WorkspaceError("Enrolment not found for this student.", 404);
-  }
-  const charge = await db.charge.create({
-    data: {
-      centerId: ctx.center.id,
-      learnerId: parsed.data.learnerId,
-      enrolmentId: parsed.data.enrolmentId || null,
-      description: parsed.data.description,
-      amount: parsed.data.amount,
-      dueAt: parsed.data.dueAt ? new Date(parsed.data.dueAt) : null,
-      source: parsed.data.source || "MANUAL",
-      note: parsed.data.note || null,
-    },
-  });
-  await recordAudit({ centerId: ctx.center.id, actorId: ctx.user.id, entityType: "Charge", entityId: charge.id, action: "charge.created", after: { amount: charge.amount, description: charge.description } });
-  return charge;
+
+  const run = async (tx: Tx) => {
+    await advisoryXactLock(tx, `fees:learner:${ctx.center.id}:${parsed.data.learnerId}`);
+    if (parsed.data.enrolmentId) {
+      const enrolment = await tx.enrolment.findFirst({ where: { id: parsed.data.enrolmentId, centerId: ctx.center.id, learnerId: parsed.data.learnerId } });
+      if (!enrolment) throw new WorkspaceError("Enrolment not found for this student.", 404);
+    }
+    const charge = await tx.charge.create({
+      data: {
+        centerId: ctx.center.id,
+        learnerId: parsed.data.learnerId,
+        enrolmentId: parsed.data.enrolmentId || null,
+        description: parsed.data.description,
+        amount: parsed.data.amount,
+        dueAt: parsed.data.dueAt ? new Date(parsed.data.dueAt) : null,
+        source: parsed.data.source || "MANUAL",
+        note: parsed.data.note || null,
+      },
+    });
+    await recordAudit({ centerId: ctx.center.id, actorId: ctx.user.id, entityType: "Charge", entityId: charge.id, action: "charge.created", after: { amount: charge.amount, description: charge.description } }, tx);
+    return charge;
+  };
+  return existingTx ? run(existingTx) : db.$transaction(run);
 }
 
-export async function cancelCharge(ctx: WorkspaceContext, chargeId: string, reason: string) {
+export async function cancelCharge(
+  ctx: WorkspaceContext,
+  chargeId: string,
+  reason: string,
+  existingTx?: Tx,
+) {
   if (!reason.trim()) throw new WorkspaceError("A reason is required to cancel a charge.", 422);
   const charge = await db.charge.findFirst({ where: { id: chargeId, centerId: ctx.center.id } });
   if (!charge) throw new WorkspaceError("Charge not found.", 404);
   await assertCanManageFees(ctx, charge.learnerId);
-  if (charge.status === "CANCELLED") throw new WorkspaceError("This charge is already cancelled.", 409);
-  const result = await db.$transaction(async (tx) => {
+
+  const run = async (tx: Tx) => {
+    await advisoryXactLock(tx, `fees:charge:${ctx.center.id}:${chargeId}`);
+    const fresh = await tx.charge.findFirst({ where: { id: chargeId, centerId: ctx.center.id } });
+    if (!fresh) throw new WorkspaceError("Charge not found.", 404);
+    if (fresh.status === "CANCELLED") throw new WorkspaceError("This charge is already cancelled.", 409);
     const updated = await tx.charge.update({ where: { id: chargeId }, data: { status: "CANCELLED", cancelledAt: new Date(), cancelledReason: reason.trim() } });
     await recordAudit({
       centerId: ctx.center.id,
@@ -265,11 +429,11 @@ export async function cancelCharge(ctx: WorkspaceContext, chargeId: string, reas
       entityId: chargeId,
       action: "charge.cancelled",
       reason: reason.trim(),
-      before: { amount: charge.amount, status: charge.status },
+      before: { amount: fresh.amount, status: fresh.status },
     }, tx);
     return updated;
-  });
-  return result;
+  };
+  return existingTx ? run(existingTx) : db.$transaction(run);
 }
 
 const firstChargeMode = tuitionSetupSchema.shape.firstChargeMode;
@@ -355,6 +519,262 @@ export async function setupTuition(
     after: { type: plan.type, amount: plan.amount, credits: plan.credits, firstCharge: { mode, amount, note: setup.firstChargeNote ?? null }, chargeId: charge.id },
   }, tx);
   return { plan, charge, credit };
+}
+
+export const applyCreditSchema = z.object({
+  amount: z.number().int().min(1).optional(),
+  note: z.string().trim().max(500).optional().nullable(),
+});
+
+export async function applyMoneyCredit(
+  ctx: WorkspaceContext,
+  chargeId: string,
+  input: unknown,
+  existingTx?: Tx,
+) {
+  const parsed = applyCreditSchema.safeParse(input ?? {});
+  if (!parsed.success) throw new WorkspaceError(parsed.error.issues[0]?.message ?? "Invalid credit amount.", 422);
+
+  const initialCharge = await db.charge.findFirst({ where: { id: chargeId, centerId: ctx.center.id } });
+  if (!initialCharge) throw new WorkspaceError("Charge not found.", 404);
+  await assertCanManageFees(ctx, initialCharge.learnerId);
+
+  const run = async (tx: Tx) => {
+    await advisoryXactLock(tx, `fees:learner:${ctx.center.id}:${initialCharge.learnerId}`);
+    const charge = await tx.charge.findFirst({
+      where: { id: chargeId, centerId: ctx.center.id },
+      include: { allocations: { include: { payment: { select: { reversedAt: true } } } } },
+    });
+    if (!charge) throw new WorkspaceError("Charge not found.", 404);
+    if (charge.status === "CANCELLED" || charge.status === "PAID") {
+      throw new WorkspaceError("This charge cannot receive credit.", 409);
+    }
+    const remainingDue = charge.amount - chargePaid(charge);
+    if (remainingDue <= 0) throw new WorkspaceError("This charge is already settled.", 409);
+
+    const now = new Date();
+    const entries = await tx.creditEntry.findMany({
+      where: {
+        centerId: ctx.center.id,
+        learnerId: charge.learnerId,
+        kind: "MONEY",
+        remaining: { gt: 0 },
+        OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+      },
+      orderBy: { createdAt: "asc" },
+    });
+    const available = entries.reduce((sum, entry) => sum + entry.remaining, 0);
+    if (available <= 0) throw new WorkspaceError("No available money credit for this student.", 409);
+
+    const toApply = parsed.data.amount ?? Math.min(remainingDue, available);
+    if (toApply > remainingDue) throw new WorkspaceError("Credit amount exceeds the remaining charge balance.", 422);
+    if (toApply > available) throw new WorkspaceError("Credit amount exceeds available store credit.", 422);
+
+    let left = toApply;
+    for (const entry of entries) {
+      if (left <= 0) break;
+      const take = Math.min(left, entry.remaining);
+      await tx.creditEntry.update({ where: { id: entry.id }, data: { remaining: { decrement: take } } });
+      left -= take;
+    }
+
+    const payment = await tx.payment.create({
+      data: {
+        centerId: ctx.center.id,
+        learnerId: charge.learnerId,
+        amount: toApply,
+        method: "OTHER",
+        reference: "CREDIT_APPLIED",
+        note: parsed.data.note?.trim() || "Applied from store credit",
+        recordedById: ctx.user.id,
+        allocations: { create: [{ chargeId: charge.id, amount: toApply }] },
+      },
+      include: { allocations: true },
+    });
+
+    await refreshChargeStatuses(tx, [charge.id]);
+    await recordAudit({
+      centerId: ctx.center.id,
+      actorId: ctx.user.id,
+      entityType: "Charge",
+      entityId: charge.id,
+      action: "charge.credit_applied",
+      after: { amount: toApply, paymentId: payment.id },
+    }, tx);
+    return { payment, applied: toApply };
+  };
+  return existingTx ? run(existingTx) : db.$transaction(run);
+}
+
+export const creditAdjustmentSchema = z.object({
+  kind: z.enum(["LESSON", "MONEY"]),
+  delta: z.number().int().refine((n) => n !== 0, "Adjustment must be non-zero."),
+  reason: z.string().trim().min(1, "Add a reason for this credit adjustment.").max(500),
+  expiresAt: z.iso.datetime().nullable().optional(),
+});
+
+export async function adjustLearnerCredits(
+  ctx: WorkspaceContext,
+  learnerId: string,
+  input: unknown,
+  existingTx?: Tx,
+) {
+  const parsed = creditAdjustmentSchema.safeParse(input);
+  if (!parsed.success) throw new WorkspaceError(parsed.error.issues[0]?.message ?? "Invalid credit adjustment.", 422);
+  await assertCanManageFees(ctx, learnerId);
+  const { kind, delta, reason, expiresAt } = parsed.data;
+
+  const run = async (tx: Tx) => {
+    await advisoryXactLock(tx, `fees:learner:${ctx.center.id}:${learnerId}`);
+    if (delta > 0) {
+      const entry = await tx.creditEntry.create({
+        data: {
+          centerId: ctx.center.id,
+          learnerId,
+          kind,
+          quantity: delta,
+          remaining: delta,
+          reason,
+          expiresAt: expiresAt ? new Date(expiresAt) : null,
+        },
+      });
+      await recordAudit({
+        centerId: ctx.center.id,
+        actorId: ctx.user.id,
+        entityType: "CreditEntry",
+        entityId: entry.id,
+        action: "credit.adjusted",
+        reason,
+        after: { kind, delta },
+      }, tx);
+      return entry;
+    }
+
+    const toDeduct = Math.abs(delta);
+    const entries = await tx.creditEntry.findMany({
+      where: { centerId: ctx.center.id, learnerId, kind, remaining: { gt: 0 } },
+      orderBy: { createdAt: "asc" },
+    });
+    const available = entries.reduce((sum, entry) => sum + entry.remaining, 0);
+    if (available < toDeduct) {
+      throw new WorkspaceError("Not enough remaining credits to deduct.", 422);
+    }
+    let left = toDeduct;
+    for (const entry of entries) {
+      if (left <= 0) break;
+      const take = Math.min(left, entry.remaining);
+      await tx.creditEntry.update({ where: { id: entry.id }, data: { remaining: { decrement: take } } });
+      left -= take;
+    }
+    await recordAudit({
+      centerId: ctx.center.id,
+      actorId: ctx.user.id,
+      entityType: "Learner",
+      entityId: learnerId,
+      action: "credit.adjusted",
+      reason,
+      after: { kind, delta },
+    }, tx);
+    return { learnerId, kind, delta, remaining: available - toDeduct };
+  };
+  return existingTx ? run(existingTx) : db.$transaction(run);
+}
+
+export const renewPackageSchema = z.object({
+  credits: z.number().int().min(1).max(1000).optional(),
+  amount: z.number().int().min(1).optional(),
+  expiresAt: z.iso.datetime().nullable().optional(),
+  note: z.string().trim().max(500).optional().nullable(),
+});
+
+export async function renewPackage(
+  ctx: WorkspaceContext,
+  enrolmentId: string,
+  input: unknown,
+  existingTx?: Tx,
+) {
+  const parsed = renewPackageSchema.safeParse(input ?? {});
+  if (!parsed.success) throw new WorkspaceError(parsed.error.issues[0]?.message ?? "Invalid package renewal.", 422);
+
+  const enrolment = await db.enrolment.findFirst({
+    where: { id: enrolmentId, centerId: ctx.center.id },
+    include: { tuitionPlan: true, group: { select: { mainTeacherId: true } } },
+  });
+  if (!enrolment) throw new WorkspaceError("Enrolment not found.", 404);
+  if (enrolment.status !== "ACTIVE") throw new WorkspaceError("Only active enrolments can be renewed.", 409);
+  if (!isManager(ctx.membership.role) && enrolment.teacherId !== ctx.user.id && enrolment.group?.mainTeacherId !== ctx.user.id) {
+    throw new WorkspaceError("Only the fee controller or a manager can renew this package.", 403);
+  }
+  if (enrolment.tuitionPlan && enrolment.tuitionPlan.type !== "PACKAGE") {
+    throw new WorkspaceError("Only package tuition plans can be renewed.", 409);
+  }
+
+  const credits = parsed.data.credits ?? enrolment.tuitionPlan?.credits ?? 0;
+  const amount = parsed.data.amount ?? enrolment.tuitionPlan?.amount ?? 0;
+  if (credits < 1 || amount < 1) {
+    throw new WorkspaceError("Specify both credits and amount for the package renewal.", 422);
+  }
+
+  const run = async (tx: Tx) => {
+    await advisoryXactLock(tx, `fees:learner:${ctx.center.id}:${enrolment.learnerId}`);
+    const expiresAt = parsed.data.expiresAt === undefined
+      ? enrolment.tuitionPlan?.expiresAt ?? null
+      : parsed.data.expiresAt ? new Date(parsed.data.expiresAt) : null;
+
+    const plan = enrolment.tuitionPlan
+      ? await tx.tuitionPlan.update({
+          where: { id: enrolment.tuitionPlan.id },
+          data: { amount, credits, purchasedAt: new Date(), expiresAt },
+        })
+      : await tx.tuitionPlan.create({
+          data: {
+            centerId: ctx.center.id,
+            enrolmentId: enrolment.id,
+            type: "PACKAGE",
+            amount,
+            credits,
+            purchasedAt: new Date(),
+            expiresAt,
+          },
+        });
+
+    const charge = await tx.charge.create({
+      data: {
+        centerId: ctx.center.id,
+        learnerId: enrolment.learnerId,
+        enrolmentId: enrolment.id,
+        description: `Package renewal — ${credits} lessons`,
+        amount,
+        dueAt: new Date(),
+        source: "PACKAGE",
+        note: parsed.data.note?.trim() || null,
+      },
+    });
+
+    const credit = await tx.creditEntry.create({
+      data: {
+        centerId: ctx.center.id,
+        learnerId: enrolment.learnerId,
+        kind: "LESSON",
+        quantity: credits,
+        remaining: credits,
+        reason: `Package renewed ${plan.id}`,
+        expiresAt,
+      },
+    });
+
+    await recordAudit({
+      centerId: ctx.center.id,
+      actorId: ctx.user.id,
+      entityType: "Enrolment",
+      entityId: enrolment.id,
+      action: "tuition.renewed",
+      after: { planId: plan.id, credits, amount, chargeId: charge.id, creditId: credit.id },
+    }, tx);
+
+    return { plan, charge, credit };
+  };
+  return existingTx ? run(existingTx) : db.$transaction(run);
 }
 
 export { firstChargeMode };

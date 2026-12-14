@@ -4,6 +4,9 @@ import { isManager } from "@/lib/access";
 import { learnerAccessWhere } from "@/lib/access-scope";
 import { recordAudit } from "@/lib/audit";
 import { sendEmail } from "@/lib/email";
+import { normalizeMailgunMessageId } from "@/lib/mailgun-webhook";
+import { pageInfo, parsePagination, readEnumParam, readStringParam } from "@/lib/pagination";
+import { sanitizeEmailBody, sanitizeEmailHeader } from "@/lib/text-safety";
 import { messageSchema } from "@/lib/validation";
 
 const messageInclude = {
@@ -16,17 +19,33 @@ const messageInclude = {
   },
 } as const;
 
-export async function listMessages(ctx: WorkspaceContext) {
+export async function listMessages(ctx: WorkspaceContext, request?: Request) {
   const manager = isManager(ctx.membership.role);
-  const messages = await db.message.findMany({
-    where: {
-      centerId: ctx.center.id,
-      ...(manager ? {} : { OR: [{ authorId: ctx.user.id }, { recipients: { some: { learner: learnerAccessWhere(ctx.user.id) } } }] }),
-    },
-    include: messageInclude,
-    orderBy: { createdAt: "desc" },
-    take: 200,
-  });
+  const filters: Record<string, unknown>[] = [];
+  if (!manager) filters.push({ OR: [{ authorId: ctx.user.id }, { recipients: { some: { learner: learnerAccessWhere(ctx.user.id) } } }] });
+  const type = readEnumParam(request, "type", ["LEARNING", "ATTENDANCE", "HOMEWORK", "PROGRESS", "FEE", "ANNOUNCEMENT"] as const);
+  if (type) filters.push({ type });
+  const status = readEnumParam(request, "status", ["DRAFT", "SENT", "FAILED"] as const);
+  if (status) filters.push({ status });
+  const learnerId = readStringParam(request, "learnerId", 80);
+  if (learnerId) filters.push({ recipients: { some: { learnerId } } });
+  const q = readStringParam(request, "q", 80);
+  if (q) filters.push({ subject: { contains: q, mode: "insensitive" } });
+  const where = {
+    centerId: ctx.center.id,
+    ...(filters.length ? { AND: filters } : {}),
+  };
+  const pagination = parsePagination(request, { defaultPageSize: 50, maxPageSize: 200 });
+  const [messages, total] = await Promise.all([
+    db.message.findMany({
+      where,
+      include: messageInclude,
+      orderBy: { createdAt: "desc" },
+      skip: pagination.skip,
+      take: pagination.take,
+    }),
+    db.message.count({ where }),
+  ]);
   const learners = await db.learner.findMany({
     where: { centerId: ctx.center.id, status: "ACTIVE", ...(manager ? {} : learnerAccessWhere(ctx.user.id)) },
     include: { parentContacts: { orderBy: [{ isPrimary: "desc" }, { createdAt: "asc" }] }, enrolments: { where: { status: "ACTIVE" }, include: { group: { select: { name: true } } } } },
@@ -34,6 +53,7 @@ export async function listMessages(ctx: WorkspaceContext) {
   });
   return {
     messages,
+    pageInfo: pageInfo(total, pagination),
     learners: learners.map((learner) => ({
       id: learner.id,
       name: learner.name,
@@ -73,11 +93,24 @@ async function deliver(ctx: WorkspaceContext, messageId: string) {
       continue;
     }
     try {
-      await sendEmail(recipient.parentContact.email, message.subject, message.body);
-      await db.messageRecipient.update({ where: { id: recipient.id }, data: { deliveryStatus: "SENT" } });
-    } catch {
+      const delivery = await sendEmail(recipient.parentContact.email, message.subject, message.body);
+      await db.messageRecipient.update({
+        where: { id: recipient.id },
+        data: {
+          deliveryStatus: "SENT",
+          providerMessageId: delivery.id ? normalizeMailgunMessageId(delivery.id) : null,
+          bounceReason: null,
+        },
+      });
+    } catch (error) {
       failed += 1;
-      await db.messageRecipient.update({ where: { id: recipient.id }, data: { deliveryStatus: "FAILED" } });
+      await db.messageRecipient.update({
+        where: { id: recipient.id },
+        data: {
+          deliveryStatus: "FAILED",
+          bounceReason: error instanceof Error ? error.message.slice(0, 500) : "Email delivery failed.",
+        },
+      });
     }
   }
   const status = failed === message.recipients.length ? "FAILED" : "SENT";
@@ -98,14 +131,17 @@ export async function sendMessage(ctx: WorkspaceContext, input: unknown) {
   if (!parsed.success) throw new WorkspaceError(parsed.error.issues[0]?.message ?? "Invalid message.", 422);
   const data = parsed.data;
   if (data.type === "ANNOUNCEMENT" && !isManager(ctx.membership.role)) throw new WorkspaceError("Only managers can send centre announcements.", 403);
+  const subject = sanitizeEmailHeader(data.subject);
+  const body = sanitizeEmailBody(data.body);
+  if (!subject || !body) throw new WorkspaceError("Add a subject and message body.", 422);
   const contacts = await eligibleContacts(ctx, data.learnerIds, data.recipientIds);
   const message = await db.message.create({
     data: {
       centerId: ctx.center.id,
       type: data.type,
       authorId: ctx.user.id,
-      subject: data.subject,
-      body: data.body,
+      subject,
+      body,
       channel: data.channel,
       status: data.send === false ? "DRAFT" : "DRAFT",
       recipients: {

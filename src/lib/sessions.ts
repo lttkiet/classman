@@ -1,9 +1,11 @@
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { db } from "@/lib/db";
+import { advisoryXactLock } from "@/lib/db-lock";
 import { WorkspaceContext, WorkspaceError } from "@/lib/workspace";
 import { isManager } from "@/lib/access";
 import { recordAudit } from "@/lib/audit";
+import { canTransitionSession } from "@/lib/scope-rules";
 
 export const sessionUpdateSchema = z.object({
   title: z.string().trim().min(2).max(160).optional(),
@@ -69,6 +71,20 @@ export async function getSessionDetail(ctx: WorkspaceContext, id: string) {
   return { ...session, canEdit, isManager: manager, notes, progress, assignments, credits, enrolments };
 }
 
+async function refundParticipantCredits(
+  tx: Prisma.TransactionClient,
+  participants: Array<{ feeDelta: number; creditEntryId: string | null }>,
+) {
+  for (const participant of participants) {
+    if (participant.feeDelta < 0 && participant.creditEntryId) {
+      await tx.creditEntry.update({
+        where: { id: participant.creditEntryId },
+        data: { remaining: { increment: Math.abs(participant.feeDelta) } },
+      });
+    }
+  }
+}
+
 export async function updateSession(ctx: WorkspaceContext, id: string, input: unknown) {
   const { session, manager, canEdit } = await requireSessionAccess(ctx, id);
   if (!canEdit) throw new WorkspaceError("A substitute cannot change this session.", 403);
@@ -79,6 +95,9 @@ export async function updateSession(ctx: WorkspaceContext, id: string, input: un
   const endsAt = data.endsAt ? new Date(data.endsAt) : session.endsAt;
   const teacherId = manager && data.teacherId ? data.teacherId : session.teacherId;
   if (endsAt <= startsAt) throw new WorkspaceError("End time must be after the start time.", 422);
+  if (data.status && !canTransitionSession(session.status, data.status)) {
+    throw new WorkspaceError("This session has already been completed or cancelled and cannot change state.", 409);
+  }
   if (manager && data.teacherId) {
     const member = await db.membership.findFirst({ where: { centerId: ctx.center.id, userId: data.teacherId } });
     if (!member) throw new WorkspaceError("Choose a teacher from this workspace.", 422);
@@ -112,8 +131,26 @@ export async function updateSession(ctx: WorkspaceContext, id: string, input: un
   }
 
   return db.$transaction(async (tx) => {
+    await advisoryXactLock(tx, `session:${ctx.center.id}:${id}`);
+    const fresh = await tx.teachingSession.findUnique({
+      where: { id },
+      select: {
+        status: true,
+        participants: { select: { learnerId: true, feeDelta: true, creditEntryId: true } },
+      },
+    });
+    if (!fresh) throw new WorkspaceError("Session not found.", 404);
+    if (data.status && !canTransitionSession(fresh.status, data.status)) {
+      throw new WorkspaceError("This session has already been completed or cancelled and cannot change state.", 409);
+    }
     if (rosterChanged) {
-      if (removals.length) await tx.sessionParticipant.deleteMany({ where: { sessionId: id, learnerId: { in: removals } } });
+      if (removals.length) {
+        await refundParticipantCredits(
+          tx,
+          fresh.participants.filter((participant) => removals.includes(participant.learnerId)),
+        );
+        await tx.sessionParticipant.deleteMany({ where: { sessionId: id, learnerId: { in: removals } } });
+      }
       for (const learnerId of additions) {
         await tx.sessionParticipant.create({ data: { centerId: ctx.center.id, sessionId: id, learnerId } });
       }
@@ -140,9 +177,21 @@ export async function updateSession(ctx: WorkspaceContext, id: string, input: un
     }
     const updated = await tx.teachingSession.update({ where: { id }, data: update });
     if (data.status === "CANCELLED") {
+      await refundParticipantCredits(
+        tx,
+        fresh.participants.filter((participant) => !removals.includes(participant.learnerId)),
+      );
       await tx.sessionParticipant.updateMany({
         where: { sessionId: id },
-        data: { attendance: "CENTRE_CANCELLED", markedById: ctx.user.id, markedAt: new Date(), effectStatus: "PRESERVED", feeEffect: "Centre cancelled — credit preserved", feeDelta: 0 },
+        data: {
+          attendance: "CENTRE_CANCELLED",
+          markedById: ctx.user.id,
+          markedAt: new Date(),
+          effectStatus: "PRESERVED",
+          feeEffect: "Centre cancelled — credit preserved",
+          feeDelta: 0,
+          creditEntryId: null,
+        },
       });
     }
     await recordAudit({
@@ -162,37 +211,179 @@ export async function updateSession(ctx: WorkspaceContext, id: string, input: un
 export async function deleteSession(ctx: WorkspaceContext, id: string) {
   const { session, canEdit } = await requireSessionAccess(ctx, id);
   if (!canEdit) throw new WorkspaceError("Only the responsible teacher or a manager can delete this session.", 403);
-  await db.teachingSession.delete({ where: { id } });
-  await recordAudit({ centerId: ctx.center.id, actorId: ctx.user.id, entityType: "TeachingSession", entityId: id, action: "session.deleted", before: { title: session.title, startsAt: session.startsAt } });
+  await db.$transaction(async (tx) => {
+    await advisoryXactLock(tx, `session:${ctx.center.id}:${id}`);
+    const participants = await tx.sessionParticipant.findMany({
+      where: { sessionId: id },
+      select: { feeDelta: true, creditEntryId: true },
+    });
+    await refundParticipantCredits(tx, participants);
+    await tx.teachingSession.delete({ where: { id } });
+    await recordAudit(
+      {
+        centerId: ctx.center.id,
+        actorId: ctx.user.id,
+        entityType: "TeachingSession",
+        entityId: id,
+        action: "session.deleted",
+        before: { title: session.title, startsAt: session.startsAt },
+      },
+      tx,
+    );
+  });
 }
 
 export async function assignCover(ctx: WorkspaceContext, sessionId: string, teacherId: string) {
   const { session, canEdit } = await requireSessionAccess(ctx, sessionId);
   if (!canEdit) throw new WorkspaceError("Only the responsible teacher or a manager can assign cover.", 403);
+  if (session.status !== "SCHEDULED") {
+    throw new WorkspaceError("Cover can only be assigned to a scheduled session.", 409);
+  }
   const member = await db.membership.findFirst({ where: { centerId: ctx.center.id, userId: teacherId, role: "TEACHER" } });
   if (!member) throw new WorkspaceError("Choose a teacher from this workspace.", 422);
   if (teacherId === session.teacherId) throw new WorkspaceError("Choose a different teacher for cover.", 422);
-  const cover = await db.sessionCover.upsert({
-    where: { sessionId_teacherId: { sessionId, teacherId } },
-    create: { centerId: ctx.center.id, sessionId, teacherId, grantedById: ctx.user.id },
-    update: { grantedById: ctx.user.id },
-    include: { teacher: { select: { id: true, name: true } } },
+
+  return db.$transaction(async (tx) => {
+    await advisoryXactLock(tx, `session:${ctx.center.id}:${sessionId}`);
+    const fresh = await tx.teachingSession.findUnique({ where: { id: sessionId }, select: { status: true } });
+    if (!fresh) throw new WorkspaceError("Session not found.", 404);
+    if (fresh.status !== "SCHEDULED") {
+      throw new WorkspaceError("Cover can only be assigned to a scheduled session.", 409);
+    }
+    const existing = await tx.sessionCover.findUnique({
+      where: { sessionId_teacherId: { sessionId, teacherId } },
+      include: { teacher: { select: { id: true, name: true } } },
+    });
+    if (existing) return existing;
+    const cover = await tx.sessionCover.create({
+      data: { centerId: ctx.center.id, sessionId, teacherId, grantedById: ctx.user.id },
+      include: { teacher: { select: { id: true, name: true } } },
+    });
+    await recordAudit({ centerId: ctx.center.id, actorId: ctx.user.id, entityType: "SessionCover", entityId: cover.id, action: "cover.granted", after: { sessionId, teacherId } }, tx);
+    return cover;
   });
-  await recordAudit({ centerId: ctx.center.id, actorId: ctx.user.id, entityType: "SessionCover", entityId: cover.id, action: "cover.granted", after: { sessionId, teacherId } });
-  return cover;
 }
 
 export async function removeCover(ctx: WorkspaceContext, sessionId: string, teacherId: string) {
-  const { canEdit } = await requireSessionAccess(ctx, sessionId);
+  const { session, canEdit } = await requireSessionAccess(ctx, sessionId);
   if (!canEdit) throw new WorkspaceError("Only the responsible teacher or a manager can remove cover.", 403);
-  await db.sessionCover.deleteMany({ where: { sessionId, teacherId } });
-  await recordAudit({ centerId: ctx.center.id, actorId: ctx.user.id, entityType: "TeachingSession", entityId: sessionId, action: "cover.removed", after: { teacherId } });
+  if (session.status !== "SCHEDULED") {
+    throw new WorkspaceError("Cover can only be changed on a scheduled session.", 409);
+  }
+  await db.$transaction(async (tx) => {
+    await advisoryXactLock(tx, `session:${ctx.center.id}:${sessionId}`);
+    await tx.sessionCover.deleteMany({ where: { sessionId, teacherId } });
+    await recordAudit({ centerId: ctx.center.id, actorId: ctx.user.id, entityType: "TeachingSession", entityId: sessionId, action: "cover.removed", after: { teacherId } }, tx);
+  });
 }
 
 export async function markComplete(ctx: WorkspaceContext, sessionId: string) {
-  const { canEdit } = await requireSessionAccess(ctx, sessionId);
+  const { session, canEdit } = await requireSessionAccess(ctx, sessionId);
   if (!canEdit) throw new WorkspaceError("Only the responsible teacher or a manager can complete this session.", 403);
-  const session = await db.teachingSession.update({ where: { id: sessionId }, data: { status: "COMPLETED", completedAt: new Date() } });
-  await recordAudit({ centerId: ctx.center.id, actorId: ctx.user.id, entityType: "TeachingSession", entityId: sessionId, action: "session.completed" });
-  return session;
+  if (!canTransitionSession(session.status, "COMPLETED")) {
+    throw new WorkspaceError("This session has already been cancelled and cannot be completed.", 409);
+  }
+  // Completion is idempotent: repeated POSTs return the same finished session
+  // without writing a second audit entry.
+  if (session.status === "COMPLETED") return session;
+
+  return db.$transaction(async (tx) => {
+    await advisoryXactLock(tx, `session:${ctx.center.id}:${sessionId}`);
+    const fresh = await tx.teachingSession.findUnique({ where: { id: sessionId } });
+    if (!fresh) throw new WorkspaceError("Session not found.", 404);
+    if (!canTransitionSession(fresh.status, "COMPLETED")) {
+      throw new WorkspaceError("This session has already been cancelled and cannot be completed.", 409);
+    }
+    if (fresh.status === "COMPLETED") return fresh;
+    const updated = await tx.teachingSession.update({
+      where: { id: sessionId },
+      data: { status: "COMPLETED", completedAt: new Date() },
+    });
+    await recordAudit({ centerId: ctx.center.id, actorId: ctx.user.id, entityType: "TeachingSession", entityId: sessionId, action: "session.completed" }, tx);
+    return updated;
+  });
+}
+
+export const bulkCancelSchema = z.object({
+  from: z.iso.datetime(),
+  to: z.iso.datetime(),
+  reason: z.string().trim().min(1, "Add a reason for cancelling these sessions.").max(500),
+  groupId: z.string().optional().nullable(),
+  teacherId: z.string().optional().nullable(),
+});
+
+export async function bulkCancelSessions(
+  ctx: WorkspaceContext,
+  input: unknown,
+  existingTx?: Prisma.TransactionClient,
+) {
+  const parsed = bulkCancelSchema.safeParse(input);
+  if (!parsed.success) throw new WorkspaceError(parsed.error.issues[0]?.message ?? "Invalid bulk cancellation request.", 422);
+  const from = new Date(parsed.data.from);
+  const to = new Date(parsed.data.to);
+  if (to <= from) throw new WorkspaceError("End of range must be after start of range.", 422);
+  if (to.getTime() - from.getTime() > 90 * 86400000) {
+    throw new WorkspaceError("Bulk cancellation range cannot exceed 90 days.", 422);
+  }
+  const manager = isManager(ctx.membership.role);
+  if (!manager && parsed.data.teacherId && parsed.data.teacherId !== ctx.user.id) {
+    throw new WorkspaceError("Teachers can only bulk-cancel their own sessions.", 403);
+  }
+
+  const run = async (tx: Prisma.TransactionClient) => {
+    await advisoryXactLock(tx, `sessions:bulk-cancel:${ctx.center.id}`);
+    const sessions = await tx.teachingSession.findMany({
+      where: {
+        centerId: ctx.center.id,
+        status: "SCHEDULED",
+        startsAt: { gte: from, lte: to },
+        ...(parsed.data.groupId ? { groupId: parsed.data.groupId } : {}),
+        ...(manager
+          ? (parsed.data.teacherId ? { teacherId: parsed.data.teacherId } : {})
+          : { teacherId: ctx.user.id }),
+      },
+      include: {
+        participants: { select: { feeDelta: true, creditEntryId: true } },
+      },
+    });
+    if (!sessions.length) return { cancelledCount: 0, sessionIds: [] as string[] };
+
+    const sessionIds = sessions.map((session) => session.id);
+    for (const session of sessions) {
+      await refundParticipantCredits(tx, session.participants);
+    }
+    const now = new Date();
+    await tx.teachingSession.updateMany({
+      where: { id: { in: sessionIds } },
+      data: {
+        status: "CANCELLED",
+        cancelledAt: now,
+        cancelledById: ctx.user.id,
+        cancelledReason: parsed.data.reason.trim(),
+      },
+    });
+    await tx.sessionParticipant.updateMany({
+      where: { sessionId: { in: sessionIds } },
+      data: {
+        attendance: "CENTRE_CANCELLED",
+        markedById: ctx.user.id,
+        markedAt: now,
+        effectStatus: "PRESERVED",
+        feeEffect: "Centre cancelled — credit preserved",
+        feeDelta: 0,
+        creditEntryId: null,
+      },
+    });
+    await recordAudit({
+      centerId: ctx.center.id,
+      actorId: ctx.user.id,
+      entityType: "TeachingSession",
+      entityId: ctx.center.id,
+      action: "session.bulk_cancelled",
+      reason: parsed.data.reason.trim(),
+      after: { count: sessionIds.length, from, to, sessionIds },
+    }, tx);
+    return { cancelledCount: sessionIds.length, sessionIds };
+  };
+  return existingTx ? run(existingTx) : db.$transaction(run);
 }

@@ -17,3 +17,13 @@ export function teacherCompletionUpdate(data: Record<string, unknown>, completed
   if (data.status !== "ASSIGNED" && data.status !== "COMPLETED") return null;
   return { status: data.status, completedAt: data.status === "COMPLETED" ? completedAt : null };
 }
+
+/**
+ * Session state machine. Scheduled sessions may be completed or cancelled;
+ * terminal states stay terminal so attendance and fee effects cannot be
+ * silently applied twice or undone by a later PATCH.
+ */
+export function canTransitionSession(current: string, next: string) {
+  if (current === next) return true;
+  return current === "SCHEDULED" && (next === "COMPLETED" || next === "CANCELLED");
+}

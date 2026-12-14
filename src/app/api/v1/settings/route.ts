@@ -5,7 +5,7 @@ import { jsonError, readJson } from "@/lib/http";
 import { centerSchema } from "@/lib/validation";
 import { requireWorkspace, WorkspaceError } from "@/lib/workspace";
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
     const ctx = await requireWorkspace();
     const [center, members] = await Promise.all([
@@ -14,7 +14,7 @@ export async function GET() {
     ]);
     return NextResponse.json({ data: { center, members, managerCount: await db.membership.count({ where: { centerId: ctx.center.id, role: { in: ["OWNER", "MANAGER"] } } }) } });
   } catch (error) {
-    return jsonError(error);
+    return jsonError(error, request);
   }
 }
 
@@ -37,6 +37,6 @@ export async function PATCH(request: Request) {
     const center = await db.center.update({ where: { id: ctx.center.id }, data: parsed.data });
     return NextResponse.json({ data: center });
   } catch (error) {
-    return jsonError(error);
+    return jsonError(error, request);
   }
 }

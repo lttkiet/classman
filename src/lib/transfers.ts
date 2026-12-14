@@ -172,6 +172,16 @@ export async function respondToTransfer(ctx: WorkspaceContext, id: string, input
       data: { status: "CANCELLED", respondedAt: now, responseMessage: input.responseMessage || null },
     });
     if (!result.count) throw new WorkspaceError("This request is no longer pending.", 409);
+    await recordAudit({
+      centerId: ctx.center.id,
+      actorId: ctx.user.id,
+      entityType: "TransferRequest",
+      entityId: id,
+      action: "transfer.cancelled",
+      reason: input.responseMessage || null,
+      before: { status: "PENDING" },
+      after: { status: "CANCELLED", targetTeacherId: request.targetTeacherId },
+    });
   } else {
     if (request.targetTeacherId !== ctx.user.id) throw new WorkspaceError("Only the receiving teacher can respond to this request.", 403);
     if (input.action === "accept") {
@@ -210,6 +220,16 @@ export async function respondToTransfer(ctx: WorkspaceContext, id: string, input
         data: { status: "DECLINED", respondedAt: now, responseMessage: input.responseMessage || null },
       });
       if (!result.count) throw new WorkspaceError("This request is no longer pending.", 409);
+      await recordAudit({
+        centerId: ctx.center.id,
+        actorId: ctx.user.id,
+        entityType: "TransferRequest",
+        entityId: id,
+        action: "transfer.declined",
+        reason: input.responseMessage || null,
+        before: { status: "PENDING" },
+        after: { status: "DECLINED", targetTeacherId: ctx.user.id },
+      });
     }
   }
   return db.transferRequest.findFirst({ where: { id, centerId: ctx.center.id }, include: transferInclude });

@@ -6,7 +6,7 @@ import { requireWorkspace } from "@/lib/workspace";
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
     const ctx = await requireWorkspace();
     await assertCanManage(ctx);
@@ -34,6 +34,6 @@ export async function GET() {
       })),
     });
   } catch (error) {
-    return jsonError(error);
+    return jsonError(error, request);
   }
 }

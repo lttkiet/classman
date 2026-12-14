@@ -23,10 +23,17 @@ export async function requireWorkspace(roles?: CenterRole[]) {
   return workspace as WorkspaceContext;
 }
 
+export type FieldIssue = {
+  field: string;
+  message: string;
+};
+
 export class WorkspaceError extends Error {
   public status: number;
-  constructor(message: string, status = 400) {
+  public fields?: FieldIssue[];
+  constructor(message: string, status = 400, fields?: FieldIssue[]) {
     super(message);
     this.status = status;
+    this.fields = fields;
   }
 }

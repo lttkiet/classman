@@ -3,36 +3,14 @@ import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { jsonError } from "@/lib/http";
 import { libraryVisibilityWhere } from "@/lib/library-access";
+import { ALLOWED_LIBRARY_TYPES, validateUpload } from "@/lib/upload";
 import { libraryDocumentSchema } from "@/lib/validation";
 import { requireWorkspace, WorkspaceError } from "@/lib/workspace";
 import sanitize from "sanitize-filename";
 
 const maxFileSize = 15 * 1024 * 1024;
-const allowedTypes = new Set([
-  "application/pdf",
-  "application/msword",
-  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-  "application/vnd.ms-powerpoint",
-  "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-  "text/plain",
-  "image/jpeg",
-  "image/png",
-  "image/webp",
-]);
-const typeByExtension: Record<string, string> = {
-  pdf: "application/pdf",
-  doc: "application/msword",
-  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-  ppt: "application/vnd.ms-powerpoint",
-  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-  txt: "text/plain",
-  jpg: "image/jpeg",
-  jpeg: "image/jpeg",
-  png: "image/png",
-  webp: "image/webp",
-};
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
     const ctx = await requireWorkspace();
     const documents = await db.libraryDocument.findMany({
@@ -53,7 +31,7 @@ export async function GET() {
       ]);
     return NextResponse.json({ data: { documents, grades, classes } });
   } catch (error) {
-    return jsonError(error);
+    return jsonError(error, request);
   }
 }
 
@@ -71,10 +49,11 @@ export async function POST(request: Request) {
     if (!parsed.success) throw new WorkspaceError(parsed.error.issues[0]?.message ?? "Invalid document details.", 422);
     const file = form.get("file");
     if (!(file instanceof File) || file.size === 0) throw new WorkspaceError("Choose a document to upload.", 422);
-    if (file.size > maxFileSize) throw new WorkspaceError("Files must be 15 MB or smaller.", 413);
-    const extension = file.name.split(".").pop()?.toLowerCase() ?? "";
-    const contentType = !file.type || file.type === "application/octet-stream" ? typeByExtension[extension] ?? file.type : file.type;
-    if (!allowedTypes.has(contentType)) throw new WorkspaceError("Use a PDF, Word, PowerPoint, text, or image file.", 415);
+    const validated = await validateUpload(file, {
+      allowed: ALLOWED_LIBRARY_TYPES,
+      maxBytes: maxFileSize,
+      label: "document",
+    });
 
     if (parsed.data.scope === "GRADE") {
       const grade = await db.grade.findFirst({ where: { id: parsed.data.gradeId, centerId: ctx.center.id, status: "ACTIVE" }, select: { id: true } });
@@ -94,15 +73,15 @@ export async function POST(request: Request) {
         scope: parsed.data.scope,
         gradeId: parsed.data.scope === "GRADE" ? parsed.data.gradeId : null,
         groupId: parsed.data.scope === "CLASS" ? parsed.data.groupId : null,
-        fileName: (sanitize(file.name) || "document").slice(0, 240),
-        contentType,
-        size: file.size,
-        content: new Uint8Array(await file.arrayBuffer()),
+        fileName: (sanitize(validated.fileName) || "document").slice(0, 240),
+        contentType: validated.contentType,
+        size: validated.data.byteLength,
+        content: validated.data,
       },
       select: { id: true, title: true },
     });
     return NextResponse.json({ data: document }, { status: 201 });
   } catch (error) {
-    return jsonError(error);
+    return jsonError(error, request);
   }
 }

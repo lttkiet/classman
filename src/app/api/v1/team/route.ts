@@ -6,14 +6,14 @@ import { db } from "@/lib/db";
 import { sendEmail } from "@/lib/email";
 import { jsonError, readJson } from "@/lib/http";
 import { invitationSchema } from "@/lib/validation";
-import { requireWorkspace } from "@/lib/workspace";
+import { requireWorkspace, WorkspaceError } from "@/lib/workspace";
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
     const staff = await centerStaff(await requireWorkspace());
     return NextResponse.json({ data: staff });
   } catch (error) {
-    return jsonError(error);
+    return jsonError(error, request);
   }
 }
 
@@ -22,21 +22,17 @@ export async function POST(request: Request) {
     const ctx = await requireWorkspace();
     await assertCanManage(ctx);
     const parsed = invitationSchema.safeParse(await readJson(request));
-    if (!parsed.success)
-      return NextResponse.json(
-        { error: parsed.error.issues[0]?.message ?? "Invalid invitation." },
-        { status: 422 },
-      );
+    if (!parsed.success) {
+      throw new WorkspaceError(parsed.error.issues[0]?.message ?? "Invalid invitation.", 422);
+    }
     const email = parsed.data.email.toLowerCase();
     const existingMembership = await db.membership.findFirst({
       where: { user: { email } },
       select: { id: true },
     });
-    if (existingMembership)
-      return NextResponse.json(
-        { error: "This person is already part of the center." },
-        { status: 409 },
-      );
+    if (existingMembership) {
+      throw new WorkspaceError("This person is already part of the center.", 409);
+    }
     const token = randomBytes(32).toString("hex");
     const tokenHash = createHash("sha256").update(token).digest("hex");
     const invitation = await db.invitation.create({
@@ -74,6 +70,6 @@ export async function POST(request: Request) {
       { status: 201 },
     );
   } catch (error) {
-    return jsonError(error);
+    return jsonError(error, request);
   }
 }

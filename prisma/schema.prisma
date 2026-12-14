@@ -734,9 +734,11 @@ model MessageRecipient {
   centerId        String
   messageId       String
   learnerId       String
-  parentContactId String?
-  deliveryStatus  String         @default("PENDING")
-  createdAt       DateTime       @default(now())
+  parentContactId  String?
+  deliveryStatus   String         @default("PENDING")
+  providerMessageId String?
+  bounceReason     String?
+  createdAt        DateTime       @default(now())
   center          Center         @relation(fields: [centerId], references: [id], onDelete: Cascade)
   message         Message        @relation(fields: [messageId], references: [id], onDelete: Cascade)
   learner         Learner        @relation(fields: [learnerId], references: [id], onDelete: Cascade)
@@ -744,6 +746,23 @@ model MessageRecipient {
 
   @@index([messageId])
   @@index([learnerId])
+  @@index([providerMessageId])
+}
+
+model IdempotencyKey {
+  id          String   @id @default(cuid())
+  centerId    String
+  userId      String
+  scope       String
+  key         String
+  requestHash String
+  statusCode  Int
+  response    Json
+  createdAt   DateTime @default(now())
+  expiresAt   DateTime
+
+  @@unique([centerId, userId, scope, key])
+  @@index([expiresAt])
 }
 
 model AuditEvent {

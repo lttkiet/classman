@@ -9,7 +9,7 @@ import { z } from "zod";
 type RouteContext = { params: Promise<{ groupId: string }> };
 const learnerSchema = z.object({ learnerId: z.string().min(1) });
 
-export async function GET(_request: Request, { params }: RouteContext) {
+export async function GET(request: Request, { params }: RouteContext) {
   try {
     const ctx = await requireWorkspace();
     const { groupId } = await params;
@@ -18,7 +18,7 @@ export async function GET(_request: Request, { params }: RouteContext) {
     if (ctx.membership.role === "TEACHER" && !group.learners.length) throw new WorkspaceError("This class is not assigned to you.", 403);
     return NextResponse.json({ data: group.learners.map((item) => item.learner) });
   } catch (error) {
-    return jsonError(error);
+    return jsonError(error, request);
   }
 }
 
@@ -29,7 +29,7 @@ export async function POST(request: Request, { params }: RouteContext) {
     const { groupId } = await params;
     return NextResponse.json({ data: await addGroupLearner(await requireWorkspace(), groupId, parsed.data.learnerId) }, { status: 201 });
   } catch (error) {
-    return jsonError(error);
+    return jsonError(error, request);
   }
 }
 
@@ -42,6 +42,6 @@ export async function DELETE(request: Request, { params }: RouteContext) {
     await removeGroupLearner(await requireWorkspace(), groupId, learnerId);
     return new NextResponse(null, { status: 204 });
   } catch (error) {
-    return jsonError(error);
+    return jsonError(error, request);
   }
 }

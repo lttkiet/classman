@@ -1,11 +1,43 @@
+import { Prisma } from "@prisma/client";
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { isManager } from "@/lib/access";
 import { learnerAccessWhere } from "@/lib/access-scope";
 import { recordAudit } from "@/lib/audit";
 import { jsonError, readJson } from "@/lib/http";
+import { paginated, parsePagination, readEnumParam, readStringParam } from "@/lib/pagination";
 import { parentContactSchema } from "@/lib/validation";
 import { requireWorkspace, WorkspaceError } from "@/lib/workspace";
+
+export async function GET(request: Request) {
+  try {
+    const ctx = await requireWorkspace();
+    const filters: Prisma.ParentContactWhereInput[] = [];
+    if (!isManager(ctx.membership.role)) filters.push({ learner: learnerAccessWhere(ctx.user.id) });
+    const learnerId = readStringParam(request, "learnerId", 80);
+    if (learnerId) filters.push({ learnerId });
+    const receivesUpdates = readEnumParam(request, "receivesUpdates", ["true", "false"] as const);
+    if (receivesUpdates) filters.push({ receivesUpdates: receivesUpdates === "true" });
+    const where: Prisma.ParentContactWhereInput = {
+      centerId: ctx.center.id,
+      ...(filters.length ? { AND: filters } : {}),
+    };
+    const pagination = parsePagination(request, { defaultPageSize: 50, maxPageSize: 200 });
+    const [contacts, total] = await Promise.all([
+      db.parentContact.findMany({
+        where,
+        include: { learner: { select: { id: true, name: true, status: true } } },
+        orderBy: [{ isPrimary: "desc" }, { createdAt: "asc" }],
+        skip: pagination.skip,
+        take: pagination.take,
+      }),
+      db.parentContact.count({ where }),
+    ]);
+    return NextResponse.json(paginated(contacts, total, pagination));
+  } catch (error) {
+    return jsonError(error, request);
+  }
+}
 
 export async function POST(request: Request) {
   try {
@@ -39,6 +71,6 @@ export async function POST(request: Request) {
     });
     return NextResponse.json({ data: contact }, { status: 201 });
   } catch (error) {
-    return jsonError(error);
+    return jsonError(error, request);
   }
 }

@@ -5,11 +5,11 @@ import { requireWorkspace } from "@/lib/workspace";
 
 type RouteContext = { params: Promise<{ id: string }> };
 
-export async function POST(_request: Request, { params }: RouteContext) {
+export async function POST(request: Request, { params }: RouteContext) {
   try {
     const { id } = await params;
     return NextResponse.json({ data: await markComplete(await requireWorkspace(), id) });
   } catch (error) {
-    return jsonError(error);
+    return jsonError(error, request);
   }
 }
