@@ -64,6 +64,18 @@ test("readJson parses valid JSON", async () => {
   assert.deepEqual(result, { key: "value" });
 });
 
+test("readJson rejects an oversized stream even without Content-Length", async () => {
+  const request = new Request("http://localhost", {
+    method: "POST",
+    body: "x".repeat(1_000_001),
+  });
+
+  await assert.rejects(
+    () => http.readJson(request),
+    (error: unknown) => error instanceof WorkspaceError && error.status === 413,
+  );
+});
+
 test("readJson throws WorkspaceError for invalid JSON", async () => {
   const request = new Request("http://localhost", {
     method: "POST",

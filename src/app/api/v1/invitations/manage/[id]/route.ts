@@ -4,6 +4,7 @@ import { assertCanManage } from "@/lib/api";
 import { db } from "@/lib/db";
 import { sendEmail } from "@/lib/email";
 import { jsonError, readJson } from "@/lib/http";
+import { enforceRateLimit, RATE_LIMITS } from "@/lib/rate-limit";
 import { requireWorkspace, WorkspaceError } from "@/lib/workspace";
 import { z } from "zod";
 
@@ -24,6 +25,7 @@ export async function PATCH(request: Request, { params }: RouteContext) {
       const updated = await db.invitation.update({ where: { id }, data: { revokedAt: new Date() } });
       return NextResponse.json({ data: { id: updated.id, status: "REVOKED" } });
     }
+    enforceRateLimit(request, "team.invite.resend", RATE_LIMITS.invitationSend, ctx.user.id);
     const token = randomBytes(32).toString("hex");
     const tokenHash = createHash("sha256").update(token).digest("hex");
     const updated = await db.invitation.update({

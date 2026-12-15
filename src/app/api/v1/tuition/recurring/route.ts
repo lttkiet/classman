@@ -22,6 +22,16 @@ const recurringTuitionSchema = z.object({
 
 type RecurringTuition = z.infer<typeof recurringTuitionSchema>;
 
+function billingPeriodRange(reference: Date, periodType: string | null | undefined) {
+  const spanMonths = periodType === "TERM" ? 3 : 1;
+  const year = reference.getUTCFullYear();
+  const monthIndex = reference.getUTCMonth();
+  const periodMonth = Math.floor(monthIndex / spanMonths) * spanMonths;
+  const start = new Date(Date.UTC(year, periodMonth, 1));
+  const end = new Date(Date.UTC(year, periodMonth + spanMonths, 1));
+  return { start, end };
+}
+
 async function applyRecurringTuition(
   ctx: Awaited<ReturnType<typeof requireWorkspace>>,
   data: RecurringTuition,
@@ -100,6 +110,9 @@ async function applyRecurringTuition(
       data.chargeDescription?.trim() ||
       `${data.tuitionPeriodType === "TERM" ? "Term tuition" : "Monthly tuition"} · ${targetName}`;
     const dueDate = data.dueAt ? new Date(data.dueAt) : null;
+    const periodType = data.tuitionPeriodType ?? "MONTH";
+    const { start: periodStart, end: periodEnd } = billingPeriodRange(dueDate ?? new Date(), periodType);
+    const recurringKey = `Recurring ${data.targetType.toLowerCase()}:${data.targetId}`;
 
     for (const learnerId of learnerIds) {
       const duplicate = await tx.charge.findFirst({
@@ -107,8 +120,14 @@ async function applyRecurringTuition(
           centerId: ctx.center.id,
           learnerId,
           source,
-          description,
+          note: recurringKey,
           status: { not: "CANCELLED" },
+          // Deduplicate per billing period so a later month or term can
+          // still be generated, while a repeated request for the same period
+          // is idempotent even when there is no due date.
+          ...(dueDate
+            ? { dueAt: { gte: periodStart, lt: periodEnd } }
+            : { OR: [{ dueAt: null }, { dueAt: { gte: periodStart, lt: periodEnd } }] }),
         },
         select: { id: true },
       });
@@ -119,6 +138,7 @@ async function applyRecurringTuition(
           centerId: ctx.center.id,
           learnerId,
           description,
+          note: recurringKey,
           amount: data.tuitionAmount,
           dueAt: dueDate,
           source,

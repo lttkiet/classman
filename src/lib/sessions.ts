@@ -60,7 +60,12 @@ export async function getSessionDetail(ctx: WorkspaceContext, id: string) {
       take: 50,
     }),
     db.creditEntry.findMany({
-      where: { centerId: ctx.center.id, learnerId: { in: learnerIds }, remaining: { gt: 0 } },
+      where: {
+        centerId: ctx.center.id,
+        learnerId: { in: learnerIds },
+        remaining: { gt: 0 },
+        OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
+      },
       orderBy: { createdAt: "asc" },
     }),
     db.enrolment.findMany({
@@ -83,6 +88,55 @@ async function refundParticipantCredits(
       });
     }
   }
+}
+
+type CancelableSession = {
+  id: string;
+  participants: Array<{ feeDelta: number; creditEntryId: string | null }>;
+};
+
+/**
+ * Cancel scheduled sessions with the same side effects everywhere: return any
+ * consumed lesson credits, mark participants as centre-cancelled, and keep the
+ * fee effect visibly preserved. Callers own the surrounding audit entry.
+ */
+export async function cancelScheduledSessions(
+  tx: Prisma.TransactionClient,
+  ctx: WorkspaceContext,
+  sessions: CancelableSession[],
+  reason: string,
+) {
+  if (!sessions.length) return [] as string[];
+  const sessionIds = [...new Set(sessions.map((session) => session.id))].sort();
+  for (const sessionId of sessionIds) {
+    await advisoryXactLock(tx, `session:${ctx.center.id}:${sessionId}`);
+  }
+  for (const session of sessions) {
+    await refundParticipantCredits(tx, session.participants);
+  }
+  const now = new Date();
+  await tx.teachingSession.updateMany({
+    where: { id: { in: sessionIds }, centerId: ctx.center.id, status: "SCHEDULED" },
+    data: {
+      status: "CANCELLED",
+      cancelledAt: now,
+      cancelledById: ctx.user.id,
+      cancelledReason: reason,
+    },
+  });
+  await tx.sessionParticipant.updateMany({
+    where: { sessionId: { in: sessionIds } },
+    data: {
+      attendance: "CENTRE_CANCELLED",
+      markedById: ctx.user.id,
+      markedAt: now,
+      effectStatus: "PRESERVED",
+      feeEffect: "Centre cancelled — credit preserved",
+      feeDelta: 0,
+      creditEntryId: null,
+    },
+  });
+  return sessionIds;
 }
 
 export async function updateSession(ctx: WorkspaceContext, id: string, input: unknown) {
@@ -109,6 +163,14 @@ export async function updateSession(ctx: WorkspaceContext, id: string, input: un
   if (data.groupId) {
     const group = await db.teachingGroup.findFirst({ where: { id: data.groupId, centerId: ctx.center.id } });
     if (!group) throw new WorkspaceError("Class not found.", 404);
+  }
+  if (data.makeUpForId) {
+    if (data.makeUpForId === id) throw new WorkspaceError("A session cannot be a make-up for itself.", 422);
+    const missed = await db.teachingSession.findFirst({
+      where: { id: data.makeUpForId, centerId: ctx.center.id },
+      select: { id: true },
+    });
+    if (!missed) throw new WorkspaceError("Referenced missed session not found in this center.", 404);
   }
 
   const rosterChanged = data.learnerIds !== undefined;
@@ -348,32 +410,7 @@ export async function bulkCancelSessions(
     });
     if (!sessions.length) return { cancelledCount: 0, sessionIds: [] as string[] };
 
-    const sessionIds = sessions.map((session) => session.id);
-    for (const session of sessions) {
-      await refundParticipantCredits(tx, session.participants);
-    }
-    const now = new Date();
-    await tx.teachingSession.updateMany({
-      where: { id: { in: sessionIds } },
-      data: {
-        status: "CANCELLED",
-        cancelledAt: now,
-        cancelledById: ctx.user.id,
-        cancelledReason: parsed.data.reason.trim(),
-      },
-    });
-    await tx.sessionParticipant.updateMany({
-      where: { sessionId: { in: sessionIds } },
-      data: {
-        attendance: "CENTRE_CANCELLED",
-        markedById: ctx.user.id,
-        markedAt: now,
-        effectStatus: "PRESERVED",
-        feeEffect: "Centre cancelled — credit preserved",
-        feeDelta: 0,
-        creditEntryId: null,
-      },
-    });
+    const sessionIds = await cancelScheduledSessions(tx, ctx, sessions, parsed.data.reason.trim());
     await recordAudit({
       centerId: ctx.center.id,
       actorId: ctx.user.id,

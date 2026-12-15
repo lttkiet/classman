@@ -2,6 +2,11 @@
 
 import Script from "next/script";
 
+type SwaggerWindow = Window & {
+  SwaggerUIBundle?: (options: Record<string, unknown>) => unknown;
+  ui?: unknown;
+};
+
 export default function DocsClient() {
   return (
     <>
@@ -14,9 +19,10 @@ export default function DocsClient() {
         src="https://unpkg.com/swagger-ui-dist@5/swagger-ui-bundle.js"
         strategy="afterInteractive"
         onLoad={() => {
-          const SwaggerUIBundle = (window as any).SwaggerUIBundle;
+          const swaggerWindow = window as SwaggerWindow;
+          const SwaggerUIBundle = swaggerWindow.SwaggerUIBundle;
           if (SwaggerUIBundle) {
-            (window as any).ui = SwaggerUIBundle({
+            swaggerWindow.ui = SwaggerUIBundle({
               url: "/openapi.yaml",
               dom_id: "#swagger-ui",
             });

@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { db } from "@/lib/db";
+import { advisoryXactLock } from "@/lib/db-lock";
 import { WorkspaceContext, WorkspaceError } from "@/lib/workspace";
 import { isManager } from "@/lib/access";
 import { recordAudit } from "@/lib/audit";
@@ -75,19 +76,93 @@ export async function listTransfers(ctx: WorkspaceContext) {
   return { requests, classes, enrolments, teachers: teachers.map(({ user }) => user) };
 }
 
-async function lockScope(tx: Prisma.TransactionClient, key: string) {
-  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${key}))`;
-}
-
 async function applyTransfer(tx: Prisma.TransactionClient, request: { centerId: string; groupId: string | null; enrolmentId: string | null; targetTeacherId: string }) {
-  if (request.groupId) {
-    await tx.teachingGroup.update({ where: { id: request.groupId }, data: { mainTeacherId: request.targetTeacherId } });
-    await tx.teachingSession.updateMany({
-      where: { centerId: request.centerId, groupId: request.groupId, status: "SCHEDULED", startsAt: { gt: new Date() } },
-      data: { teacherId: request.targetTeacherId },
+  // A class enrolment transfer carries both groupId and enrolmentId; only the
+  // enrolment's teacher changes, not the whole class.
+  if (request.groupId && !request.enrolmentId) {
+    const group = await tx.teachingGroup.findFirst({
+      where: { id: request.groupId, centerId: request.centerId },
+      select: { id: true, mainTeacherId: true },
     });
+    if (!group) throw new WorkspaceError("Class not found.", 404);
+    const sessions = await tx.teachingSession.findMany({
+      where: { centerId: request.centerId, groupId: request.groupId, status: "SCHEDULED", startsAt: { gt: new Date() } },
+      select: { id: true, startsAt: true, endsAt: true },
+    });
+    const sessionIds = sessions.map((session) => session.id);
+    for (const session of sessions) {
+      const overlap = await tx.teachingSession.count({
+        where: {
+          centerId: request.centerId,
+          teacherId: request.targetTeacherId,
+          status: { not: "CANCELLED" },
+          id: { notIn: sessionIds },
+          startsAt: { lt: session.endsAt },
+          endsAt: { gt: session.startsAt },
+        },
+      });
+      if (overlap > 0) {
+        throw new WorkspaceError("The receiving teacher already has an overlapping session.", 409);
+      }
+    }
+    await tx.teachingGroup.update({ where: { id: request.groupId }, data: { mainTeacherId: request.targetTeacherId } });
+    if (sessions.length) {
+      await tx.teachingSession.updateMany({
+        where: { id: { in: sessionIds } },
+        data: { teacherId: request.targetTeacherId },
+      });
+    }
+    // Keep the legacy per-learner teacher pointer in step for class members
+    // whose controller was the outgoing main teacher.
+    if (group.mainTeacherId && group.mainTeacherId !== request.targetTeacherId) {
+      await tx.learner.updateMany({
+        where: {
+          centerId: request.centerId,
+          assignedTeacherId: group.mainTeacherId,
+          OR: [
+            { groupLinks: { some: { groupId: request.groupId } } },
+            { enrolments: { some: { groupId: request.groupId, status: "ACTIVE" } } },
+          ],
+        },
+        data: { assignedTeacherId: request.targetTeacherId },
+      });
+    }
   }
   if (request.enrolmentId) {
+    const current = await tx.enrolment.findFirst({
+      where: { id: request.enrolmentId, centerId: request.centerId },
+      select: { id: true, learnerId: true, groupId: true },
+    });
+    if (!current) throw new WorkspaceError("Enrolment not found.", 404);
+    if (!current.groupId) {
+      const now = new Date();
+      const sessions = await tx.teachingSession.findMany({
+        where: { centerId: request.centerId, learnerId: current.learnerId, status: "SCHEDULED", startsAt: { gt: now } },
+        select: { id: true, startsAt: true, endsAt: true },
+      });
+      const sessionIds = sessions.map((session) => session.id);
+      for (const session of sessions) {
+        const overlap = await tx.teachingSession.count({
+          where: {
+            centerId: request.centerId,
+            teacherId: request.targetTeacherId,
+            status: { not: "CANCELLED" },
+            id: { notIn: sessionIds },
+            startsAt: { lt: session.endsAt },
+            endsAt: { gt: session.startsAt },
+          },
+        });
+        if (overlap > 0) {
+          throw new WorkspaceError("The receiving teacher already has an overlapping session.", 409);
+        }
+      }
+      if (sessionIds.length) {
+        await tx.teachingSession.updateMany({
+          where: { id: { in: sessionIds } },
+          data: { teacherId: request.targetTeacherId },
+        });
+      }
+    }
     const enrolment = await tx.enrolment.update({ where: { id: request.enrolmentId }, data: { teacherId: request.targetTeacherId } });
     if (!enrolment.groupId) {
       await tx.learner.update({ where: { id: enrolment.learnerId }, data: { assignedTeacherId: request.targetTeacherId } });
@@ -123,11 +198,13 @@ export async function createTransfer(ctx: WorkspaceContext, input: z.infer<typeo
     groupId = enrolment.groupId;
   }
 
-  const lockKey = groupId ? `class:${groupId}` : `enrolment:${enrolmentId}`;
+  // Enrolment requests keep a groupId for display, but their uniqueness and
+  // lock scope must be the individual enrolment.
+  const lockKey = enrolmentId ? `enrolment:${enrolmentId}` : `class:${groupId}`;
   return db.$transaction(async (tx) => {
-    await lockScope(tx, lockKey);
+    await advisoryXactLock(tx, lockKey);
     const pending = await tx.transferRequest.findFirst({
-      where: { centerId: ctx.center.id, status: "PENDING", ...(groupId ? { groupId } : { enrolmentId }) },
+      where: { centerId: ctx.center.id, status: "PENDING", ...(enrolmentId ? { enrolmentId } : { groupId }) },
     });
     if (pending) throw new WorkspaceError("This class or enrolment already has a pending transfer.", 409);
 
@@ -185,19 +262,27 @@ export async function respondToTransfer(ctx: WorkspaceContext, id: string, input
   } else {
     if (request.targetTeacherId !== ctx.user.id) throw new WorkspaceError("Only the receiving teacher can respond to this request.", 403);
     if (input.action === "accept") {
-      const lockKey = request.groupId ? `class:${request.groupId}` : `enrolment:${request.enrolmentId}`;
+      const lockKey = request.enrolmentId ? `enrolment:${request.enrolmentId}` : `class:${request.groupId}`;
       await db.$transaction(async (tx) => {
-        await lockScope(tx, lockKey);
+        await advisoryXactLock(tx, lockKey);
         const fresh = await tx.transferRequest.findFirst({ where: { id, centerId: ctx.center.id } });
         if (!fresh || fresh.status !== "PENDING") throw new WorkspaceError("This request is no longer pending.", 409);
-        if (request.groupId) {
-          const group = await tx.teachingGroup.findFirst({ where: { id: request.groupId, centerId: ctx.center.id } });
-          if (!group || group.mainTeacherId !== request.requesterId) throw new WorkspaceError("The class ownership changed. This request can no longer be accepted.", 409);
-        }
+        // Managers may initiate transfers they do not personally own. Their
+        // request stays valid even though the requester is not the class teacher.
+        const requester = await tx.membership.findFirst({
+          where: { centerId: ctx.center.id, userId: request.requesterId },
+          select: { role: true },
+        });
+        const requesterIsManager = Boolean(requester && isManager(requester.role));
         if (request.enrolmentId) {
           const enrolment = await tx.enrolment.findFirst({ where: { id: request.enrolmentId, centerId: ctx.center.id }, include: { group: { select: { mainTeacherId: true } } } });
-          const stillOwned = enrolment && (enrolment.teacherId === request.requesterId || (!enrolment.teacherId && enrolment.group?.mainTeacherId === request.requesterId));
+          const stillOwned = enrolment && (requesterIsManager || enrolment.teacherId === request.requesterId || (!enrolment.teacherId && enrolment.group?.mainTeacherId === request.requesterId));
           if (!stillOwned) throw new WorkspaceError("The enrolment ownership changed. This request can no longer be accepted.", 409);
+        } else if (request.groupId) {
+          const group = await tx.teachingGroup.findFirst({ where: { id: request.groupId, centerId: ctx.center.id } });
+          if (!group || (group.mainTeacherId !== request.requesterId && !requesterIsManager)) {
+            throw new WorkspaceError("The class ownership changed. This request can no longer be accepted.", 409);
+          }
         }
         await applyTransfer(tx, fresh);
         const updated = await tx.transferRequest.updateMany({

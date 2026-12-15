@@ -56,7 +56,7 @@ export async function POST(request: Request) {
     if (!parsed.success) throw new WorkspaceError(parsed.error.issues[0]?.message ?? "Invalid enrolment.", 422);
     const data = parsed.data;
     const [learner, group, teacher] = await Promise.all([
-      db.learner.findFirst({ where: { id: data.learnerId, centerId: ctx.center.id } }),
+      db.learner.findFirst({ where: { id: data.learnerId, centerId: ctx.center.id, status: "ACTIVE" } }),
       data.groupId ? db.teachingGroup.findFirst({ where: { id: data.groupId, centerId: ctx.center.id, status: "ACTIVE" } }) : Promise.resolve(null),
       data.teacherId ? db.membership.findFirst({ where: { centerId: ctx.center.id, userId: data.teacherId } }) : Promise.resolve(null),
     ]);

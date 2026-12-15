@@ -175,6 +175,30 @@ test("rate limits reject repeated attempts with retry metadata", () => {
   );
 });
 
+test("client IPs use the proxy-appended address and user limits are isolated", () => {
+  const load = moduleLoader({ "@/lib/workspace": workspaceStub });
+  const limits = load<typeof import("../src/lib/rate-limit.ts")>("src/lib/rate-limit.ts");
+  limits.resetRateLimits();
+
+  const request = new Request("http://localhost/export", {
+    headers: { "x-forwarded-for": "198.51.100.1, 203.0.113.9" },
+  });
+  assert.equal(limits.clientIp(request), "203.0.113.9");
+
+  const realIpRequest = new Request("http://localhost/export", {
+    headers: { "x-real-ip": "198.51.100.7", "x-forwarded-for": "203.0.113.9" },
+  });
+  assert.equal(limits.clientIp(realIpRequest), "198.51.100.7");
+
+  const policy = { limit: 1, windowMs: 60_000 };
+  limits.enforceUserRateLimit("workspace.export", policy, "user-1");
+  assert.throws(
+    () => limits.enforceUserRateLimit("workspace.export", policy, "user-1"),
+    (error: unknown) => error instanceof WorkspaceError && error.status === 429,
+  );
+  limits.enforceUserRateLimit("workspace.export", policy, "user-2");
+});
+
 test("idempotency keys reject unsafe values", () => {
   const load = moduleLoader({
     "@/lib/db": { db: {} },

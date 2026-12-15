@@ -64,8 +64,10 @@ export async function listFeeStudents(ctx: WorkspaceContext, request?: Request) 
       const paid = charge.allocations.filter((allocation) => !allocation.payment.reversedAt).reduce((sum, allocation) => sum + allocation.amount, 0);
       return total + Math.max(0, charge.amount - paid);
     }, 0);
-    const moneyCredit = learner.creditEntries.filter((entry) => entry.kind === "MONEY").reduce((sum, entry) => sum + entry.remaining, 0);
-    const lessonCredit = learner.creditEntries.filter((entry) => entry.kind === "LESSON").reduce((sum, entry) => sum + entry.remaining, 0);
+    const now = new Date();
+    const usable = (entry: { expiresAt: Date | null }) => !entry.expiresAt || entry.expiresAt > now;
+    const moneyCredit = learner.creditEntries.filter((entry) => entry.kind === "MONEY" && usable(entry)).reduce((sum, entry) => sum + entry.remaining, 0);
+    const lessonCredit = learner.creditEntries.filter((entry) => entry.kind === "LESSON" && usable(entry)).reduce((sum, entry) => sum + entry.remaining, 0);
     return {
       id: learner.id,
       name: learner.name,
@@ -233,12 +235,25 @@ function chargePaid(charge: { amount: number; allocations: { amount: number; pay
 }
 
 async function refreshChargeStatuses(tx: Tx, chargeIds: string[]) {
-  for (const chargeId of chargeIds) {
-    const charge = await tx.charge.findUnique({ where: { id: chargeId }, include: { allocations: { include: { payment: { select: { reversedAt: true } } } } } });
-    if (!charge || charge.status === "CANCELLED") continue;
+  const ids = [...new Set(chargeIds)].filter(Boolean);
+  if (!ids.length) return;
+  // Read every affected charge in one query, then update statuses in batches
+  // instead of issuing a read and a write per charge.
+  const charges = await tx.charge.findMany({
+    where: { id: { in: ids } },
+    include: { allocations: { include: { payment: { select: { reversedAt: true } } } } },
+  });
+  const byStatus: Record<ChargeStatus, string[]> = { OPEN: [], PARTIAL: [], PAID: [], CANCELLED: [] };
+  for (const charge of charges) {
+    if (charge.status === "CANCELLED") continue;
     const paid = chargePaid(charge);
     const status: ChargeStatus = paid <= 0 ? "OPEN" : paid >= charge.amount ? "PAID" : "PARTIAL";
-    await tx.charge.update({ where: { id: chargeId }, data: { status } });
+    if (status !== charge.status) byStatus[status].push(charge.id);
+  }
+  for (const status of ["OPEN", "PARTIAL", "PAID"] as const) {
+    if (byStatus[status].length) {
+      await tx.charge.updateMany({ where: { id: { in: byStatus[status] } }, data: { status } });
+    }
   }
 }
 
@@ -252,6 +267,10 @@ export async function recordPayment(
   if (!parsed.success) throw new WorkspaceError(parsed.error.issues[0]?.message ?? "Invalid payment.", 422);
   const data = parsed.data;
   await assertCanManageFees(ctx, data.learnerId);
+  const allocationChargeIds = (data.allocations ?? []).map((allocation) => allocation.chargeId);
+  if (new Set(allocationChargeIds).size !== allocationChargeIds.length) {
+    throw new WorkspaceError("Each charge can only be allocated once per payment.", 422);
+  }
 
   const run = async (tx: Tx) => {
     await advisoryXactLock(tx, `fees:learner:${ctx.center.id}:${data.learnerId}`);
@@ -306,6 +325,7 @@ export async function recordPayment(
           quantity: remainder,
           remaining: remainder,
           reason: `Unallocated payment received ${payment.id}`,
+          sourcePaymentId: payment.id,
         },
       });
     }
@@ -336,28 +356,86 @@ export async function reversePayment(
   await assertCanManageFees(ctx, existing.learnerId);
 
   const run = async (tx: Tx) => {
-    await advisoryXactLock(tx, `fees:payment:${ctx.center.id}:${paymentId}`);
+    // Lock the learner ledger, not just the payment, so credit redemptions and
+    // other payments for this learner cannot interleave with the reversal.
+    await advisoryXactLock(tx, `fees:learner:${ctx.center.id}:${existing.learnerId}`);
     const fresh = await tx.payment.findFirst({
       where: { id: paymentId, centerId: ctx.center.id },
       include: { allocations: true },
     });
     if (!fresh) throw new WorkspaceError("Payment not found.", 404);
     if (fresh.reversedAt) throw new WorkspaceError("This payment has already been reversed.", 409);
-    const payment = await tx.payment.update({ where: { id: paymentId }, data: { reversedAt: new Date(), reversalReason: reason.trim() } });
-    // A payment may have left an unallocated remainder as store credit. Reversing
-    // the payment must release only that credit, never the allocated portion.
-    const remainderCredit = await tx.creditEntry.findFirst({
-      where: {
-        centerId: ctx.center.id,
-        learnerId: fresh.learnerId,
-        kind: "MONEY",
-        reason: `Unallocated payment received ${fresh.id}`,
-      },
-    });
-    if (remainderCredit && remainderCredit.remaining > 0) {
-      await tx.creditEntry.update({ where: { id: remainderCredit.id }, data: { remaining: 0 } });
+    const now = new Date();
+    const affectedChargeIds = new Set(fresh.allocations.map((allocation) => allocation.chargeId));
+    const reversedCreditPaymentIds: string[] = [];
+
+    // A credit-applied payment consumed store credit. Reversing it must put the
+    // consumed credit back before the charge is reopened.
+    if (fresh.creditEntryId) {
+      const entry = await tx.creditEntry.findFirst({
+        where: { id: fresh.creditEntryId, centerId: ctx.center.id, learnerId: fresh.learnerId },
+        select: { id: true, quantity: true, remaining: true },
+      });
+      if (entry) {
+        const restored = Math.min(entry.quantity, entry.remaining + fresh.amount);
+        if (restored !== entry.remaining) {
+          await tx.creditEntry.update({ where: { id: entry.id }, data: { remaining: restored } });
+        }
+      }
+    } else if (fresh.reference === "CREDIT_APPLIED") {
+      // Legacy credit-applied payments predate the explicit link. Restore the
+      // amount to money-credit rows with room, oldest first.
+      const entries = await tx.creditEntry.findMany({
+        where: { centerId: ctx.center.id, learnerId: fresh.learnerId, kind: "MONEY" },
+        orderBy: { createdAt: "asc" },
+      });
+      let left = fresh.amount;
+      for (const entry of entries) {
+        if (left <= 0) break;
+        const room = Math.max(0, entry.quantity - entry.remaining);
+        const restore = Math.min(room, left);
+        if (restore > 0) {
+          await tx.creditEntry.update({ where: { id: entry.id }, data: { remaining: entry.remaining + restore } });
+          left -= restore;
+        }
+      }
     }
-    await refreshChargeStatuses(tx, fresh.allocations.map((allocation) => allocation.chargeId));
+
+    // Find the store credit created from this payment's unallocated remainder.
+    // The explicit sourcePaymentId link is authoritative; the reason fallback
+    // keeps reversals working for credit rows created before the link existed.
+    let remainderCredits = await tx.creditEntry.findMany({
+      where: { centerId: ctx.center.id, learnerId: fresh.learnerId, kind: "MONEY", sourcePaymentId: fresh.id },
+    });
+    if (!remainderCredits.length) {
+      remainderCredits = await tx.creditEntry.findMany({
+        where: { centerId: ctx.center.id, learnerId: fresh.learnerId, kind: "MONEY", reason: `Unallocated payment received ${fresh.id}` },
+      });
+    }
+
+    for (const credit of remainderCredits) {
+      // Any part of this credit that was already applied to charges is held by
+      // credit-applied payments. Reverse those payments so the charges reopen
+      // instead of leaving a half-reversed ledger.
+      const creditPayments = await tx.payment.findMany({
+        where: { centerId: ctx.center.id, learnerId: fresh.learnerId, creditEntryId: credit.id, reversedAt: null },
+        select: { id: true, allocations: { select: { chargeId: true } } },
+      });
+      for (const creditPayment of creditPayments) {
+        await tx.payment.update({
+          where: { id: creditPayment.id },
+          data: { reversedAt: now, reversalReason: `Original payment reversed: ${reason.trim()}` },
+        });
+        for (const allocation of creditPayment.allocations) affectedChargeIds.add(allocation.chargeId);
+        reversedCreditPaymentIds.push(creditPayment.id);
+      }
+      if (credit.remaining !== 0) {
+        await tx.creditEntry.update({ where: { id: credit.id }, data: { remaining: 0 } });
+      }
+    }
+
+    const payment = await tx.payment.update({ where: { id: paymentId }, data: { reversedAt: now, reversalReason: reason.trim() } });
+    await refreshChargeStatuses(tx, [...affectedChargeIds]);
     await recordAudit({
       centerId: ctx.center.id,
       actorId: ctx.user.id,
@@ -366,6 +444,7 @@ export async function reversePayment(
       action: "payment.reversed",
       reason: reason.trim(),
       before: { amount: fresh.amount },
+      after: { reversedCreditPayments: reversedCreditPaymentIds },
     }, tx);
     return payment;
   };
@@ -417,10 +496,16 @@ export async function cancelCharge(
   await assertCanManageFees(ctx, charge.learnerId);
 
   const run = async (tx: Tx) => {
-    await advisoryXactLock(tx, `fees:charge:${ctx.center.id}:${chargeId}`);
-    const fresh = await tx.charge.findFirst({ where: { id: chargeId, centerId: ctx.center.id } });
+    await advisoryXactLock(tx, `fees:learner:${ctx.center.id}:${charge.learnerId}`);
+    const fresh = await tx.charge.findFirst({
+      where: { id: chargeId, centerId: ctx.center.id },
+      include: { allocations: { include: { payment: { select: { reversedAt: true } } } } },
+    });
     if (!fresh) throw new WorkspaceError("Charge not found.", 404);
     if (fresh.status === "CANCELLED") throw new WorkspaceError("This charge is already cancelled.", 409);
+    if (chargePaid(fresh) > 0) {
+      throw new WorkspaceError("This charge has payments applied. Reverse those payments before cancelling it.", 409);
+    }
     const updated = await tx.charge.update({ where: { id: chargeId }, data: { status: "CANCELLED", cancelledAt: new Date(), cancelledReason: reason.trim() } });
     await recordAudit({
       centerId: ctx.center.id,
@@ -571,26 +656,34 @@ export async function applyMoneyCredit(
     if (toApply > available) throw new WorkspaceError("Credit amount exceeds available store credit.", 422);
 
     let left = toApply;
+    let remainingAvailable = available;
+    const payments = [];
     for (const entry of entries) {
       if (left <= 0) break;
       const take = Math.min(left, entry.remaining);
+      if (take <= 0) continue;
       await tx.creditEntry.update({ where: { id: entry.id }, data: { remaining: { decrement: take } } });
+      // One payment per credit entry keeps reversal exact: reversing a payment
+      // restores the same credit row it consumed.
+      const payment = await tx.payment.create({
+        data: {
+          centerId: ctx.center.id,
+          learnerId: charge.learnerId,
+          amount: take,
+          method: "OTHER",
+          reference: "CREDIT_APPLIED",
+          note: parsed.data.note?.trim() || "Applied from store credit",
+          recordedById: ctx.user.id,
+          creditEntryId: entry.id,
+          allocations: { create: [{ chargeId: charge.id, amount: take }] },
+        },
+        include: { allocations: true },
+      });
+      payments.push(payment);
       left -= take;
+      remainingAvailable -= take;
     }
-
-    const payment = await tx.payment.create({
-      data: {
-        centerId: ctx.center.id,
-        learnerId: charge.learnerId,
-        amount: toApply,
-        method: "OTHER",
-        reference: "CREDIT_APPLIED",
-        note: parsed.data.note?.trim() || "Applied from store credit",
-        recordedById: ctx.user.id,
-        allocations: { create: [{ chargeId: charge.id, amount: toApply }] },
-      },
-      include: { allocations: true },
-    });
+    if (left > 0 || !payments.length) throw new WorkspaceError("No available money credit for this student.", 409);
 
     await refreshChargeStatuses(tx, [charge.id]);
     await recordAudit({
@@ -599,9 +692,9 @@ export async function applyMoneyCredit(
       entityType: "Charge",
       entityId: charge.id,
       action: "charge.credit_applied",
-      after: { amount: toApply, paymentId: payment.id },
+      after: { amount: toApply, paymentIds: payments.map((payment) => payment.id), remainingAvailable },
     }, tx);
-    return { payment, applied: toApply };
+    return { payment: payments[0], payments, applied: toApply };
   };
   return existingTx ? run(existingTx) : db.$transaction(run);
 }
@@ -717,8 +810,12 @@ export async function renewPackage(
 
   const run = async (tx: Tx) => {
     await advisoryXactLock(tx, `fees:learner:${ctx.center.id}:${enrolment.learnerId}`);
+    const now = new Date();
+    const previousExpiry = enrolment.tuitionPlan?.expiresAt ?? null;
+    // Never inherit an already-expired date: renewed credits would be unusable
+    // the moment they are issued. A future shared expiry is still inherited.
     const expiresAt = parsed.data.expiresAt === undefined
-      ? enrolment.tuitionPlan?.expiresAt ?? null
+      ? previousExpiry && previousExpiry > now ? previousExpiry : null
       : parsed.data.expiresAt ? new Date(parsed.data.expiresAt) : null;
 
     const plan = enrolment.tuitionPlan

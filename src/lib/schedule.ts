@@ -3,8 +3,10 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { advisoryXactLock } from "@/lib/db-lock";
 import { WorkspaceContext, WorkspaceError } from "@/lib/workspace";
+import { isManager } from "@/lib/access";
 import { recordAudit } from "@/lib/audit";
-import { schedulePatternSchema } from "@/lib/validation";
+import { cancelScheduledSessions } from "@/lib/sessions";
+import { schedulePatternFields, schedulePatternSchema } from "@/lib/validation";
 
 export const scheduleExceptionSchema = z.object({
   date: z.iso.datetime(),
@@ -144,8 +146,11 @@ export async function createSchedulePattern(ctx: WorkspaceContext, input: unknow
   if (!parsed.success) throw new WorkspaceError(parsed.error.issues[0]?.message ?? "Invalid schedule.", 422);
   const group = await db.teachingGroup.findFirst({ where: { id: parsed.data.groupId, centerId: ctx.center.id, status: "ACTIVE" } });
   if (!group) throw new WorkspaceError("Class not found.", 404);
-  if (!ctx.membership.role.match(/OWNER|MANAGER/) && group.mainTeacherId !== ctx.user.id) throw new WorkspaceError("Only the class main teacher or a manager can change the schedule.", 403);
+  if (!isManager(ctx.membership.role) && group.mainTeacherId !== ctx.user.id) throw new WorkspaceError("Only the class main teacher or a manager can change the schedule.", 403);
   if (parsed.data.endTime <= parsed.data.startTime) throw new WorkspaceError("End time must be after the start time.", 422);
+  if (parsed.data.effectiveTo && new Date(parsed.data.effectiveTo) <= new Date(parsed.data.effectiveFrom)) {
+    throw new WorkspaceError("Schedule end date must be after the start date.", 422);
+  }
   const pattern = await db.schedulePattern.create({
     data: {
       centerId: ctx.center.id,
@@ -163,7 +168,7 @@ export async function createSchedulePattern(ctx: WorkspaceContext, input: unknow
 }
 
 export async function listSchedulePatterns(ctx: WorkspaceContext, groupId?: string) {
-  const manager = Boolean(ctx.membership.role.match(/OWNER|MANAGER/));
+  const manager = isManager(ctx.membership.role);
   return db.schedulePattern.findMany({
     where: { centerId: ctx.center.id, ...(groupId ? { groupId } : {}), ...(manager ? {} : { group: { mainTeacherId: ctx.user.id } }) },
     include: { group: { select: { id: true, name: true, subject: true } }, exceptions: true },
@@ -171,18 +176,32 @@ export async function listSchedulePatterns(ctx: WorkspaceContext, groupId?: stri
   });
 }
 
+function validTime(value: string) {
+  return /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);
+}
+
 export async function updateSchedulePattern(ctx: WorkspaceContext, id: string, input: unknown) {
   const pattern = await db.schedulePattern.findFirst({ where: { id, centerId: ctx.center.id }, include: { group: true } });
   if (!pattern) throw new WorkspaceError("Schedule not found.", 404);
-  if (!ctx.membership.role.match(/OWNER|MANAGER/) && pattern.group.mainTeacherId !== ctx.user.id) throw new WorkspaceError("Only the class main teacher or a manager can change the schedule.", 403);
-  const parsed = schedulePatternSchema.partial().safeParse(input);
+  if (!isManager(ctx.membership.role) && pattern.group.mainTeacherId !== ctx.user.id) throw new WorkspaceError("Only the class main teacher or a manager can change the schedule.", 403);
+  const parsed = schedulePatternFields.partial().safeParse(input);
   if (!parsed.success) throw new WorkspaceError(parsed.error.issues[0]?.message ?? "Invalid schedule.", 422);
-  const data: Prisma.SchedulePatternUpdateInput = {};
+  const startTime = parsed.data.startTime ?? pattern.startTime;
+  const endTime = parsed.data.endTime ?? pattern.endTime;
+  const effectiveFrom = parsed.data.effectiveFrom ? new Date(parsed.data.effectiveFrom) : pattern.effectiveFrom;
+  const effectiveTo = parsed.data.effectiveTo === undefined
+    ? pattern.effectiveTo
+    : parsed.data.effectiveTo ? new Date(parsed.data.effectiveTo) : null;
+  if (!validTime(startTime) || !validTime(endTime)) throw new WorkspaceError("Use a 24-hour time such as 09:30.", 422);
+  if (endTime <= startTime) throw new WorkspaceError("End time must be after the start time.", 422);
+  if (effectiveTo && effectiveTo <= effectiveFrom) throw new WorkspaceError("Schedule end date must be after the start date.", 422);
+  const data: Prisma.SchedulePatternUpdateInput = {
+    startTime,
+    endTime,
+    effectiveFrom,
+    effectiveTo,
+  };
   if (parsed.data.weekdays) data.weekdays = parsed.data.weekdays.join(",");
-  if (parsed.data.startTime) data.startTime = parsed.data.startTime;
-  if (parsed.data.endTime) data.endTime = parsed.data.endTime;
-  if (parsed.data.effectiveFrom) data.effectiveFrom = new Date(parsed.data.effectiveFrom);
-  if (parsed.data.effectiveTo !== undefined) data.effectiveTo = parsed.data.effectiveTo ? new Date(parsed.data.effectiveTo) : null;
   if (parsed.data.timezone) data.timezone = parsed.data.timezone;
   return db.schedulePattern.update({ where: { id }, data });
 }
@@ -192,16 +211,40 @@ export async function addScheduleException(ctx: WorkspaceContext, patternId: str
   if (!parsed.success) throw new WorkspaceError("Enter the date to skip.", 422);
   const pattern = await db.schedulePattern.findFirst({ where: { id: patternId, centerId: ctx.center.id }, include: { group: true } });
   if (!pattern) throw new WorkspaceError("Schedule not found.", 404);
-  if (!ctx.membership.role.match(/OWNER|MANAGER/) && pattern.group.mainTeacherId !== ctx.user.id) throw new WorkspaceError("Only the class main teacher or a manager can skip lessons.", 403);
+  if (!isManager(ctx.membership.role) && pattern.group.mainTeacherId !== ctx.user.id) throw new WorkspaceError("Only the class main teacher or a manager can skip lessons.", 403);
   const date = new Date(parsed.data.date);
-  const exception = await db.scheduleException.upsert({
-    where: { patternId_date: { patternId, date } },
-    create: { patternId, date, reason: parsed.data.reason || null },
-    update: { reason: parsed.data.reason || null },
+  const targetDay = dateKey(date, pattern.timezone);
+  return db.$transaction(async (tx) => {
+    await advisoryXactLock(tx, `schedule:${ctx.center.id}:${patternId}`);
+    const exception = await tx.scheduleException.upsert({
+      where: { patternId_date: { patternId, date } },
+      create: { patternId, date, reason: parsed.data.reason || null },
+      update: { reason: parsed.data.reason || null },
+    });
+    const candidateSessions = await tx.teachingSession.findMany({
+      where: {
+        centerId: ctx.center.id,
+        patternId,
+        status: "SCHEDULED",
+      },
+      include: { participants: { select: { feeDelta: true, creditEntryId: true } } },
+    });
+    const sessions = candidateSessions.filter((session) => dateKey(session.startsAt, pattern.timezone) === targetDay);
+    const cancelledSessionIds = await cancelScheduledSessions(
+      tx,
+      ctx,
+      sessions,
+      parsed.data.reason || "Skipped date",
+    );
+    await recordAudit({
+      centerId: ctx.center.id,
+      actorId: ctx.user.id,
+      entityType: "SchedulePattern",
+      entityId: patternId,
+      action: "schedule.exception_added",
+      reason: parsed.data.reason || null,
+      after: { date, cancelledSessionIds },
+    }, tx);
+    return exception;
   });
-  await db.teachingSession.updateMany({
-    where: { patternId, startsAt: { gte: new Date(dateKey(date, pattern.timezone) + "T00:00:00Z"), lt: new Date(new Date(dateKey(date, pattern.timezone) + "T00:00:00Z").getTime() + 86400000) }, status: "SCHEDULED" },
-    data: { status: "CANCELLED", cancelledAt: new Date(), cancelledById: ctx.user.id, cancelledReason: parsed.data.reason || "Skipped date" },
-  });
-  return exception;
 }

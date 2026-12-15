@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { jsonError, readJson } from "@/lib/http";
 import { listMessages, sendMessage } from "@/lib/messages";
+import { enforceRateLimit, RATE_LIMITS } from "@/lib/rate-limit";
 import { requireWorkspace } from "@/lib/workspace";
 
 export async function GET(request: Request) {
@@ -13,7 +14,9 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
-    const result = await sendMessage(await requireWorkspace(), await readJson(request));
+    const ctx = await requireWorkspace();
+    enforceRateLimit(request, "messages.send", RATE_LIMITS.messageSend, ctx.user.id);
+    const result = await sendMessage(ctx, await readJson(request));
     return NextResponse.json({ data: result }, { status: 201 });
   } catch (error) {
     return jsonError(error, request);

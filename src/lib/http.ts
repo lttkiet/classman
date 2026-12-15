@@ -120,14 +120,84 @@ export function jsonError(error: unknown, request?: Request) {
 
 const MAX_JSON_BYTES = 1_000_000;
 
-export async function readJson(request: Request) {
+async function readBodyWithLimit(request: Request, maxBytes: number): Promise<Uint8Array | null> {
   const declaredLength = Number(request.headers.get("content-length") ?? 0);
-  if (Number.isFinite(declaredLength) && declaredLength > MAX_JSON_BYTES) {
+  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
     throw new WorkspaceError("Request body is too large.", 413);
   }
-  return request.json().catch(() => {
+  if (!request.body) return null;
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel();
+        throw new WorkspaceError("Request body is too large.", 413);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock?.();
+  }
+  const combined = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return combined;
+}
+
+export async function readJson(request: Request) {
+  // Read the stream ourselves so chunked bodies without Content-Length are
+  // still bounded before buffering or parsing.
+  const bytes = await readBodyWithLimit(request, MAX_JSON_BYTES);
+  try {
+    if (!bytes) return await request.json();
+    const buffered = new Request("http://localhost/body", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer,
+    });
+    return await buffered.json();
+  } catch (error) {
+    if (error instanceof WorkspaceError) throw error;
     throw new WorkspaceError("Request body must be valid JSON.", 400);
-  });
+  }
+}
+
+export async function readFormData(request: Request, maxBytes: number): Promise<FormData> {
+  const contentType = request.headers.get("content-type") ?? "";
+  if (!contentType.includes("multipart/form-data")) {
+    throw new WorkspaceError("Use multipart form data.", 415);
+  }
+  let form: FormData;
+  if (request.body) {
+    const bytes = await readBodyWithLimit(request, maxBytes);
+    if (!bytes) throw new WorkspaceError("Request body must be valid form data.", 400);
+    const buffered = new Request("http://localhost/upload", {
+      method: "POST",
+      headers: { "content-type": contentType },
+      body: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer,
+    });
+    form = await buffered.formData().catch(() => {
+      throw new WorkspaceError("Request body must be valid form data.", 400);
+    });
+  } else {
+    const declaredLength = Number(request.headers.get("content-length") ?? 0);
+    if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+      throw new WorkspaceError("Request body is too large.", 413);
+    }
+    form = await request.formData().catch(() => {
+      throw new WorkspaceError("Request body must be valid form data.", 400);
+    });
+  }
+  return form;
 }
 
 export function methodNotAllowed(allow: string) {

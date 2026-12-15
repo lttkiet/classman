@@ -80,11 +80,25 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: true, updated: 0 });
     }
 
+    // Scope provider message IDs to a single workspace when configured. A
+    // deployment with multiple centers must set MAILGUN_CENTER_ID so a webhook
+    // can never update another center's recipient rows.
+    const configuredCenterId = process.env.MAILGUN_CENTER_ID?.trim();
+    if (!configuredCenterId) {
+      const centers = await db.center.count();
+      if (centers > 1) {
+        return problemResponse({
+          status: 503,
+          detail: "Set MAILGUN_CENTER_ID before accepting webhooks for multiple centers.",
+        });
+      }
+    }
     const reason = event.reason ?? event["delivery-status"]?.description ?? event["delivery-status"]?.message ?? null;
     const recipient = event.recipient;
     const updated = await db.messageRecipient.updateMany({
       where: {
         providerMessageId: messageId,
+        ...(configuredCenterId ? { centerId: configuredCenterId } : {}),
         ...(recipient ? { parentContact: { email: { equals: recipient, mode: "insensitive" } } } : {}),
       },
       data: {

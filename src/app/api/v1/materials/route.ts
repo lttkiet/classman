@@ -1,7 +1,6 @@
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { isManager } from "@/lib/access";
-import { sessionAccessWhere } from "@/lib/access-scope";
 import { recordAudit } from "@/lib/audit";
 import { jsonError, readJson } from "@/lib/http";
 import { libraryVisibilityWhere } from "@/lib/library-access";
@@ -16,8 +15,24 @@ export async function POST(request: Request) {
     const data = parsed.data;
     const manager = isManager(ctx.membership.role);
     if (data.sessionId) {
-      const session = await db.teachingSession.findFirst({ where: { id: data.sessionId, centerId: ctx.center.id, ...(manager ? {} : sessionAccessWhere(ctx.user.id)) } });
-      if (!session) throw new WorkspaceError("Session not found.", 404);
+      const session = await db.teachingSession.findFirst({
+        where: {
+          id: data.sessionId,
+          centerId: ctx.center.id,
+          ...(manager ? {} : {
+            OR: [
+              { teacherId: ctx.user.id },
+              { covers: { some: { teacherId: ctx.user.id } } },
+            ],
+          }),
+        },
+        select: { id: true },
+      });
+      if (!session) {
+        const exists = await db.teachingSession.findFirst({ where: { id: data.sessionId, centerId: ctx.center.id }, select: { id: true } });
+        if (!exists) throw new WorkspaceError("Session not found.", 404);
+        throw new WorkspaceError("Only the session teacher, a substitute, or a manager can add session materials.", 403);
+      }
     }
     if (data.groupId) {
       const group = await db.teachingGroup.findFirst({ where: { id: data.groupId, centerId: ctx.center.id } });

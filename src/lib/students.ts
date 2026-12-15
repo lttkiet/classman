@@ -53,18 +53,12 @@ export async function getStudentDetail(ctx: WorkspaceContext, learnerId: string)
       centerId: ctx.center.id,
       participants: { some: { learnerId } },
       status: { not: "CANCELLED" },
-      ...(current && !manager ? {
+      ...(manager ? {} : {
         OR: [
           { teacherId: ctx.user.id },
           { participants: { some: { learnerId, markedById: ctx.user.id } } },
         ],
-      } : {}),
-      ...(!current && !manager ? {
-        OR: [
-          { teacherId: ctx.user.id },
-          { participants: { some: { learnerId, markedById: ctx.user.id } } },
-        ],
-      } : {}),
+      }),
     },
     include: {
       participants: { where: { learnerId } },
@@ -113,8 +107,10 @@ export async function getStudentDetail(ctx: WorkspaceContext, learnerId: string)
     const paid = charge.allocations.filter((allocation) => !allocation.payment.reversedAt).reduce((sum, allocation) => sum + allocation.amount, 0);
     return total + Math.max(0, charge.amount - paid);
   }, 0);
-  const moneyCredit = learner.creditEntries.filter((entry) => entry.kind === "MONEY").reduce((sum, entry) => sum + entry.remaining, 0);
-  const lessonCredit = learner.creditEntries.filter((entry) => entry.kind === "LESSON").reduce((sum, entry) => sum + entry.remaining, 0);
+  const now = new Date();
+  const usable = (entry: { expiresAt: Date | null }) => !entry.expiresAt || entry.expiresAt > now;
+  const moneyCredit = learner.creditEntries.filter((entry) => entry.kind === "MONEY" && usable(entry)).reduce((sum, entry) => sum + entry.remaining, 0);
+  const lessonCredit = learner.creditEntries.filter((entry) => entry.kind === "LESSON" && usable(entry)).reduce((sum, entry) => sum + entry.remaining, 0);
 
   return {
     access: current ? "FULL" : "HISTORY",
@@ -246,7 +242,16 @@ export async function getClassDetail(ctx: WorkspaceContext, groupId: string) {
   });
   if (!group) throw new WorkspaceError("Class not found.", 404);
   const manager = isManager(ctx.membership.role);
-  if (!manager && group.mainTeacherId !== ctx.user.id) throw new WorkspaceError("Only the class main teacher or a manager can open this class.", 403);
+  const canManage = manager || group.mainTeacherId === ctx.user.id;
+  if (!canManage) {
+    // Co-teachers and teachers with an active enrolment in the class may open
+    // it, but only the main teacher or a manager can change its settings.
+    const visible = await db.teachingGroup.findFirst({
+      where: { id: groupId, centerId: ctx.center.id, ...groupAccessWhere(ctx.user.id) },
+      select: { id: true },
+    });
+    if (!visible) throw new WorkspaceError("Only the class main teacher, a class teacher, or a manager can open this class.", 403);
+  }
   const gradeDocuments = group.gradeId
     ? await db.libraryDocument.findMany({
         where: { centerId: ctx.center.id, scope: "GRADE", gradeId: group.gradeId },
@@ -254,7 +259,7 @@ export async function getClassDetail(ctx: WorkspaceContext, groupId: string) {
         select: { id: true, title: true, fileName: true, contentType: true, size: true, createdAt: true },
       })
     : [];
-  return { ...group, gradeDocuments, canManage: true, isManager: manager };
+  return { ...group, gradeDocuments, canManage, isManager: manager };
 }
 
 export async function accessibleGroupWhere(ctx: WorkspaceContext) {

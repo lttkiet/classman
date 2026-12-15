@@ -5,6 +5,7 @@ import { isManager } from "@/lib/access";
 import { recordAudit } from "@/lib/audit";
 import { db } from "@/lib/db";
 import { jsonError, readJson } from "@/lib/http";
+import { enforceUserRateLimit, RATE_LIMITS } from "@/lib/rate-limit";
 import { requireWorkspace, WorkspaceError } from "@/lib/workspace";
 
 const exportVerifySchema = z.object({
@@ -17,6 +18,7 @@ export async function POST(request: Request) {
     if (!isManager(ctx.membership.role)) {
       throw new WorkspaceError("Only managers can export workspace data.", 403);
     }
+    enforceUserRateLimit("workspace.export", RATE_LIMITS.workspaceExport, ctx.user.id);
 
     const parsed = exportVerifySchema.safeParse(await readJson(request));
     if (!parsed.success) {

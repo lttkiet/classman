@@ -28,7 +28,14 @@ test("teachers can work only on their own teaching workflows", () => {
 });
 
 test("teacher group rosters are filtered to assigned learners", () => {
-  assert.deepEqual(groupRosterWhere("TEACHER", "teacher-1"), { learner: { assignedTeacherId: "teacher-1" } });
+  assert.deepEqual(groupRosterWhere("TEACHER", "teacher-1"), {
+    learner: {
+      OR: [
+        { assignedTeacherId: "teacher-1" },
+        { enrolments: { some: { status: "ACTIVE", OR: [{ teacherId: "teacher-1" }, { group: { mainTeacherId: "teacher-1" } }] } } },
+      ],
+    },
+  });
   assert.deepEqual(groupRosterWhere("MANAGER", "manager-1"), {});
 });
 

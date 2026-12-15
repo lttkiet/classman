@@ -31,22 +31,46 @@ export async function PATCH(request: Request, { params }: RouteContext) {
     if (!parsed.success) throw new WorkspaceError(parsed.error.issues[0]?.message ?? "Invalid enrolment.", 422);
     const data = parsed.data;
     if (data.groupId !== undefined && data.groupId !== enrolment.groupId) throw new WorkspaceError("Move the student by ending this enrolment and creating a new one.", 422);
-    const updated = await db.enrolment.update({
-      where: { id },
-      data: {
-        subject: data.subject === undefined ? undefined : data.subject || null,
-        level: data.level === undefined ? undefined : data.level || null,
-        teacherId: data.teacherId === undefined ? undefined : data.teacherId || null,
-        startDate: data.startDate ? new Date(data.startDate) : undefined,
-        endDate: data.endDate === undefined ? undefined : data.endDate ? new Date(data.endDate) : null,
-        status: data.endDate ? "ARCHIVED" : undefined,
-      },
-      include: { learner: true, group: true, tuitionPlan: true },
-    });
-    await recordAudit({
-      centerId: ctx.center.id, actorId: ctx.user.id, entityType: "Enrolment", entityId: id, action: "enrolment.updated",
-      before: { teacherId: enrolment.teacherId, endDate: enrolment.endDate, status: enrolment.status },
-      after: { teacherId: updated.teacherId, endDate: updated.endDate, status: updated.status },
+    if (data.teacherId) {
+      const teacher = await db.membership.findFirst({ where: { centerId: ctx.center.id, userId: data.teacherId } });
+      if (!teacher) throw new WorkspaceError("Choose a teacher from this center.", 422);
+    }
+    if (data.endDate && enrolment.groupId) {
+      const remainingClassEnrolments = await db.enrolment.count({
+        where: {
+          centerId: ctx.center.id,
+          learnerId: enrolment.learnerId,
+          status: "ACTIVE",
+          groupId: { not: null },
+          id: { not: id },
+        },
+      });
+      if (remainingClassEnrolments === 0) {
+        throw new WorkspaceError("A student must belong to at least one class.", 422);
+      }
+    }
+    const updated = await db.$transaction(async (tx) => {
+      const saved = await tx.enrolment.update({
+        where: { id },
+        data: {
+          subject: data.subject === undefined ? undefined : data.subject || null,
+          level: data.level === undefined ? undefined : data.level || null,
+          teacherId: data.teacherId === undefined ? undefined : data.teacherId || null,
+          startDate: data.startDate ? new Date(data.startDate) : undefined,
+          endDate: data.endDate === undefined ? undefined : data.endDate ? new Date(data.endDate) : null,
+          status: data.endDate ? "ARCHIVED" : undefined,
+        },
+        include: { learner: true, group: true, tuitionPlan: true },
+      });
+      if (data.endDate && enrolment.groupId) {
+        await tx.groupLearner.deleteMany({ where: { groupId: enrolment.groupId, learnerId: enrolment.learnerId } });
+      }
+      await recordAudit({
+        centerId: ctx.center.id, actorId: ctx.user.id, entityType: "Enrolment", entityId: id, action: "enrolment.updated",
+        before: { teacherId: enrolment.teacherId, endDate: enrolment.endDate, status: enrolment.status },
+        after: { teacherId: saved.teacherId, endDate: saved.endDate, status: saved.status },
+      }, tx);
+      return saved;
     });
     return NextResponse.json({ data: updated });
   } catch (error) {

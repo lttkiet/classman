@@ -1,5 +1,19 @@
-export function groupRosterWhere(role: string, userId: string) {
-  return role === "TEACHER" ? { learner: { assignedTeacherId: userId } } : {};
+import type { Prisma } from "@prisma/client";
+
+export function groupRosterWhere(role: string, userId: string): Prisma.GroupLearnerWhereInput {
+  // Keep this module dependency-free so it can be unit tested directly. The
+  // shape mirrors learnerAccessWhere: the legacy assigned teacher plus any
+  // active enrolment taught directly or through the class main teacher.
+  return role === "TEACHER"
+    ? {
+        learner: {
+          OR: [
+            { assignedTeacherId: userId },
+            { enrolments: { some: { status: "ACTIVE", OR: [{ teacherId: userId }, { group: { mainTeacherId: userId } }] } } },
+          ],
+        },
+      }
+    : {};
 }
 
 export function hasExactlyOneTarget(learnerId: unknown, groupId: unknown) {

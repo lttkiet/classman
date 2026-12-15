@@ -14,7 +14,7 @@ class WorkspaceError extends Error {
 
 test("applyMoneyCredit applies FIFO store credit and settles charge", async () => {
   const creditDecrements: Array<{ id: string; decrement: number }> = [];
-  let createdPayment: Record<string, unknown> | null = null;
+  const createdPayments: Array<Record<string, unknown>> = [];
   let updatedChargeStatus = "";
 
   const tx = {
@@ -32,8 +32,18 @@ test("applyMoneyCredit applies FIFO store credit and settles charge", async () =
         status: "OPEN",
         allocations: [{ amount: 500, payment: { reversedAt: null } }],
       }),
+      findMany: async () => [{
+        id: "charge-1",
+        amount: 500,
+        status: "OPEN",
+        allocations: [{ amount: 500, payment: { reversedAt: null } }],
+      }],
       update: async ({ data }: { data: { status: string } }) => {
         updatedChargeStatus = data.status;
+      },
+      updateMany: async ({ data }: { data: { status: string } }) => {
+        updatedChargeStatus = data.status;
+        return { count: 1 };
       },
     },
     creditEntry: {
@@ -47,8 +57,9 @@ test("applyMoneyCredit applies FIFO store credit and settles charge", async () =
     },
     payment: {
       create: async ({ data }: { data: Record<string, unknown> }) => {
-        createdPayment = { id: "pay-1", ...data };
-        return createdPayment;
+        const created = { id: `pay-${createdPayments.length + 1}`, ...data };
+        createdPayments.push(created);
+        return created;
       },
     },
   };
@@ -78,7 +89,111 @@ test("applyMoneyCredit applies FIFO store credit and settles charge", async () =
     { id: "c-2", decrement: 300 },
   ]);
   assert.equal(updatedChargeStatus, "PAID");
-  assert.ok(createdPayment);
+  assert.deepEqual(createdPayments.map((payment) => ({
+    amount: payment.amount,
+    creditEntryId: payment.creditEntryId,
+    reference: payment.reference,
+  })), [
+    { amount: 200, creditEntryId: "c-1", reference: "CREDIT_APPLIED" },
+    { amount: 300, creditEntryId: "c-2", reference: "CREDIT_APPLIED" },
+  ]);
+});
+
+test("reversePayment restores the exact credit entry consumed by a credit payment", async () => {
+  const creditUpdates: Array<{ id: string; remaining: number }> = [];
+  const chargeStatuses: string[] = [];
+
+  const payment = {
+    id: "pay-1",
+    learnerId: "learner-1",
+    amount: 200,
+    reference: "CREDIT_APPLIED",
+    creditEntryId: "c-1",
+    reversedAt: null,
+    allocations: [{ chargeId: "charge-1" }],
+  };
+  const tx = {
+    payment: {
+      findFirst: async () => payment,
+      findMany: async () => [],
+      update: async () => ({ ...payment, reversedAt: new Date() }),
+    },
+    creditEntry: {
+      findFirst: async () => ({ id: "c-1", quantity: 500, remaining: 100 }),
+      findMany: async () => [],
+      update: async ({ where, data }: { where: { id: string }; data: { remaining: number } }) => {
+        creditUpdates.push({ id: where.id, remaining: data.remaining });
+      },
+    },
+    charge: {
+      findMany: async () => [{
+        id: "charge-1",
+        amount: 200,
+        status: "PARTIAL",
+        allocations: [{ amount: 200, payment: { reversedAt: new Date() } }],
+      }],
+      updateMany: async ({ data }: { data: { status: string } }) => {
+        chargeStatuses.push(data.status);
+      },
+    },
+  };
+
+  const load = moduleLoader({
+    "@/lib/db": {
+      db: {
+        payment: { findFirst: async () => payment },
+        learner: { findFirst: async () => ({ id: "learner-1", assignedTeacherId: "teacher-1", enrolments: [] }) },
+        $transaction: async (cb: (client: typeof tx) => Promise<unknown>) => cb(tx),
+      },
+    },
+    "@/lib/db-lock": { advisoryXactLock: async () => undefined },
+    "@/lib/workspace": { WorkspaceError },
+    "@/lib/access": { isManager: () => true },
+    "@/lib/access-scope": { learnerAccessWhere: () => ({}) },
+    "@/lib/audit": { recordAudit: async () => undefined },
+  });
+
+  const fees = load<typeof import("../src/lib/fees.ts")>("src/lib/fees.ts");
+  const ctx = { center: { id: "center-1" }, user: { id: "manager-1" }, membership: { role: "OWNER" } } as never;
+
+  await fees.reversePayment(ctx, "pay-1", "Refunded");
+  assert.deepEqual(creditUpdates, [{ id: "c-1", remaining: 300 }]);
+  assert.deepEqual(chargeStatuses, ["OPEN"]);
+});
+
+test("cancelCharge refuses to cancel a charge with live payments", async () => {
+  const tx = {
+    charge: {
+      findFirst: async () => ({
+        id: "charge-1",
+        learnerId: "learner-1",
+        amount: 500,
+        status: "PARTIAL",
+        allocations: [{ amount: 200, payment: { reversedAt: null } }],
+      }),
+    },
+  };
+  const load = moduleLoader({
+    "@/lib/db": {
+      db: {
+        charge: { findFirst: async () => ({ id: "charge-1", learnerId: "learner-1" }) },
+        learner: { findFirst: async () => ({ id: "learner-1", assignedTeacherId: "teacher-1", enrolments: [] }) },
+        $transaction: async (cb: (client: typeof tx) => Promise<unknown>) => cb(tx),
+      },
+    },
+    "@/lib/db-lock": { advisoryXactLock: async () => undefined },
+    "@/lib/workspace": { WorkspaceError },
+    "@/lib/access": { isManager: () => true },
+    "@/lib/access-scope": { learnerAccessWhere: () => ({}) },
+    "@/lib/audit": { recordAudit: async () => undefined },
+  });
+  const fees = load<typeof import("../src/lib/fees.ts")>("src/lib/fees.ts");
+  const ctx = { center: { id: "center-1" }, user: { id: "manager-1" }, membership: { role: "OWNER" } } as never;
+
+  await assert.rejects(
+    () => fees.cancelCharge(ctx, "charge-1", "Mistake"),
+    (error: unknown) => error instanceof WorkspaceError && error.status === 409,
+  );
 });
 
 test("adjustLearnerCredits rejects deducting more than available", async () => {

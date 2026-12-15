@@ -6,7 +6,7 @@ import { WorkspaceContext, WorkspaceError } from "@/lib/workspace";
 import { canCreateResource, canDeleteResource, canManageClass, canSeeAllCenterRecords, canUpdateResource, isManager } from "@/lib/access";
 import { learnerAccessWhere, groupAccessWhere } from "@/lib/access-scope";
 import { ResourceName, resourceSchemas } from "@/lib/validation";
-import { canTransitionSession, hasValidSessionWindow, teacherCompletionUpdate } from "@/lib/scope-rules";
+import { hasValidSessionWindow, teacherCompletionUpdate } from "@/lib/scope-rules";
 import { paginated, parsePagination, readDateParam, readEnumParam, readStringParam } from "@/lib/pagination";
 
 type Filter = Record<string, unknown>;
@@ -65,9 +65,16 @@ function teacherScope(resource: ResourceName, userId: string): Filter {
     case "groups":
       return groupAccessWhere(userId);
     case "lessons":
-      return {};
+      return {
+        OR: [
+          { group: groupAccessWhere(userId) },
+          { grade: { classes: { some: groupAccessWhere(userId) } } },
+        ],
+      };
   }
 }
+
+const learnerSummarySelect = { id: true, name: true, level: true, status: true } as const;
 
 const recordStatuses = ["ACTIVE", "ARCHIVED"] as const;
 const sessionStatuses = ["SCHEDULED", "COMPLETED", "CANCELLED"] as const;
@@ -196,16 +203,19 @@ export async function listResource(
         mainTeacher: { select: { id: true, name: true } },
         learners: {
           where: ctx.membership.role === "TEACHER" ? { learner: learnerAccessWhere(ctx.user.id) } : undefined,
-          include: { learner: true },
+          include: { learner: { select: learnerSummarySelect } },
         },
-        enrolments: { where: { status: "ACTIVE" }, include: { learner: true, tuitionPlan: true } },
+        enrolments: {
+          where: { status: "ACTIVE", ...(ctx.membership.role === "TEACHER" ? { learner: learnerAccessWhere(ctx.user.id) } : {}) },
+          include: { learner: { select: learnerSummarySelect }, tuitionPlan: true },
+        },
         schedulePatterns: true,
         sessions: { where: { startsAt: { gte: new Date() } }, orderBy: { startsAt: "asc" }, take: 8 },
       };
       break;
     case "sessions":
       include = {
-        learner: true,
+        learner: { select: learnerSummarySelect },
         group: { select: { id: true, name: true, subject: true } },
         teacher: { select: { id: true, name: true } },
         participants: { include: { learner: { select: { id: true, name: true } } } },
@@ -215,16 +225,16 @@ export async function listResource(
       break;
     case "notes":
       include = {
-        learner: true,
+        learner: { select: learnerSummarySelect },
         session: { select: { id: true, title: true, startsAt: true } },
         teacher: { select: { id: true, name: true } },
       };
       break;
     case "progress":
-      include = { learner: true, teacher: { select: { id: true, name: true } } };
+      include = { learner: { select: learnerSummarySelect }, teacher: { select: { id: true, name: true } } };
       break;
     case "assignments":
-      include = { learner: true, group: true, targets: { include: { learner: { select: { id: true, name: true } } } } };
+      include = { learner: { select: learnerSummarySelect }, group: true, targets: { include: { learner: { select: { id: true, name: true } } } } };
       break;
     case "lessons":
       include = {
@@ -355,10 +365,8 @@ export async function createResource(ctx: WorkspaceContext, resource: ResourceNa
   if (resource === "notes" || resource === "progress") {
     data.teacherId = ctx.user.id;
     await requireLearner(ctx, String(data.learnerId));
-    if (resource === "notes") {
-      if (data.sessionId === "") data.sessionId = null;
-      if (data.sessionId) await requireSessionForLearner(ctx, String(data.sessionId), String(data.learnerId));
-    }
+    if (data.sessionId === "") data.sessionId = null;
+    if (data.sessionId) await requireSessionForLearner(ctx, String(data.sessionId), String(data.learnerId));
   }
 
   if (resource === "assignments") {
@@ -431,25 +439,6 @@ export async function updateResource(ctx: WorkspaceContext, resource: ResourceNa
     throw new WorkspaceError("You can only update your own records.", 403);
   }
 
-  if (resource === "sessions") {
-    if (ctx.membership.role === "TEACHER" && current.teacherId !== ctx.user.id) {
-      throw new WorkspaceError("A substitute cannot change this session.", 403);
-    }
-    if (!hasValidSessionWindow(data.startsAt ?? current.startsAt, data.endsAt ?? current.endsAt)) {
-      throw new WorkspaceError("End time must be after start time.", 422);
-    }
-    if (data.status && !canTransitionSession(String(current.status), String(data.status))) {
-      throw new WorkspaceError("This session has already been completed or cancelled and cannot change state.", 409);
-    }
-    if (ctx.membership.role === "TEACHER") {
-      delete data.teacherId;
-    } else if (data.teacherId) {
-      await requireMember(ctx, String(data.teacherId));
-    }
-    if (data.groupId) await requireGroup(ctx, String(data.groupId));
-    if (data.learnerId) await requireLearner(ctx, String(data.learnerId));
-  }
-
   if (resource === "assignments") {
     if (data.groupId) await requireGroup(ctx, String(data.groupId));
     if (data.learnerId) await requireLearner(ctx, String(data.learnerId));
@@ -471,9 +460,11 @@ export async function updateResource(ctx: WorkspaceContext, resource: ResourceNa
     if (data.assignedTeacherId) await requireMember(ctx, String(data.assignedTeacherId));
   }
 
-  if (resource === "notes") {
+  if (resource === "notes" || resource === "progress") {
+    if (data.sessionId === "") data.sessionId = null;
     const sessionId = data.sessionId === undefined ? current.sessionId : data.sessionId;
     const learnerId = data.learnerId === undefined ? current.learnerId : data.learnerId;
+    if (data.learnerId !== undefined) await requireLearner(ctx, String(learnerId));
     if (sessionId) await requireSessionForLearner(ctx, String(sessionId), String(learnerId));
   }
 
@@ -503,6 +494,19 @@ export async function deleteResource(ctx: WorkspaceContext, resource: ResourceNa
       return tx.grade.delete({ where: { id } });
     });
   }
+  if (resource === "learners") {
+    return db.$transaction(async (tx) => {
+      await recordAudit({
+        centerId: ctx.center.id,
+        actorId: ctx.user.id,
+        entityType: "Learner",
+        entityId: id,
+        action: "learner.deleted",
+        before: { name: current.name, status: current.status },
+      }, tx);
+      return tx.learner.delete({ where: { id } });
+    });
+  }
   return delegates[resource].delete({ where: { id } });
 }
 
@@ -513,7 +517,9 @@ async function requireGrade(ctx: WorkspaceContext, gradeId: string) {
 
 export async function requireMember(ctx: WorkspaceContext, userId: string, role?: CenterRole) {
   const member = await db.membership.findFirst({ where: { centerId: ctx.center.id, userId } });
-  if (!member || (role && member.role !== role)) throw new WorkspaceError("Choose a teacher from this center.", 422);
+  if (!member || (role && member.role !== role)) {
+    throw new WorkspaceError(role === "TEACHER" ? "Choose a teacher from this center." : "Choose a staff member from this center.", 422);
+  }
 }
 
 async function requireSessionForLearner(ctx: WorkspaceContext, sessionId: string, learnerId: string) {

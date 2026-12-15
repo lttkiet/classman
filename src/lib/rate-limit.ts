@@ -31,6 +31,8 @@ export const RATE_LIMITS = {
   invitationRedeem: { limit: 10, windowMs: 15 * 60_000 },
   setup: { limit: 5, windowMs: 60 * 60_000 },
   workspaceExport: { limit: 10, windowMs: 60 * 60_000 },
+  invitationSend: { limit: 30, windowMs: 60 * 60_000 },
+  messageSend: { limit: 60, windowMs: 60 * 60_000 },
 } as const satisfies Record<string, RateLimitPolicy>;
 
 export class RateLimitError extends WorkspaceError {
@@ -42,10 +44,18 @@ export class RateLimitError extends WorkspaceError {
 }
 
 export function clientIp(request: Request) {
-  const forwarded = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
-  return forwarded || request.headers.get("x-real-ip")?.trim() || "unknown";
+  // Prefer the proxy-owned x-real-ip address when present; fall back to the
+  // right-most forwarded entry, which each proxy appends and cannot be spoofed
+  // by the client once it reaches a trusted proxy.
+  const realIp = request.headers.get("x-real-ip")?.trim();
+  if (realIp) return realIp;
+  const forwarded = request.headers.get("x-forwarded-for")
+    ?.split(",")
+    .map((value) => value.trim())
+    .filter(Boolean)
+    .at(-1);
+  return forwarded || "unknown";
 }
-
 function pruneExpired(now: number) {
   for (const [key, bucket] of buckets) {
     if (bucket.resetAt <= now) buckets.delete(key);
@@ -56,8 +66,17 @@ export function rateLimit(key: string, policy: RateLimitPolicy, now = Date.now()
   calls += 1;
   if (calls % 500 === 0 || buckets.size >= MAX_BUCKETS) pruneExpired(now);
   if (buckets.size >= MAX_BUCKETS) {
-    const oldest = buckets.keys().next().value;
-    if (oldest) buckets.delete(oldest);
+    // Evict the bucket that resets soonest (closest to expiry) rather than
+    // insertion order, which could drop long-lived active buckets first.
+    let soonestKey: string | undefined;
+    let soonestReset = Number.POSITIVE_INFINITY;
+    for (const [key, bucket] of buckets) {
+      if (bucket.resetAt < soonestReset) {
+        soonestKey = key;
+        soonestReset = bucket.resetAt;
+      }
+    }
+    if (soonestKey) buckets.delete(soonestKey);
   }
 
   const existing = buckets.get(key);
@@ -91,6 +110,17 @@ export function enforceRateLimit(
   discriminator = "",
 ) {
   const key = `${scope}:${clientIp(request)}:${discriminator.trim().toLowerCase()}`;
+  const result = rateLimit(key, policy);
+  if (!result.allowed) throw new RateLimitError(result.retryAfter);
+  return result;
+}
+
+export function enforceUserRateLimit(
+  scope: string,
+  policy: RateLimitPolicy,
+  userId: string,
+) {
+  const key = `${scope}:user:${userId.trim().toLowerCase()}`;
   const result = rateLimit(key, policy);
   if (!result.allowed) throw new RateLimitError(result.retryAfter);
   return result;

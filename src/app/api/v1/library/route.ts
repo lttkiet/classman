@@ -1,7 +1,7 @@
 import { CenterRole } from "@prisma/client";
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { jsonError } from "@/lib/http";
+import { jsonError, readFormData } from "@/lib/http";
 import { libraryVisibilityWhere } from "@/lib/library-access";
 import { ALLOWED_LIBRARY_TYPES, validateUpload } from "@/lib/upload";
 import { libraryDocumentSchema } from "@/lib/validation";
@@ -38,7 +38,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   try {
     const ctx = await requireWorkspace([CenterRole.OWNER, CenterRole.MANAGER]);
-    const form = await request.formData();
+    const form = await readFormData(request, maxFileSize + 512 * 1024);
     const parsed = libraryDocumentSchema.safeParse({
       title: form.get("title"),
       description: form.get("description") || undefined,

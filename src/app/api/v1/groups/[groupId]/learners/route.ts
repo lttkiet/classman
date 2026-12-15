@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { addGroupLearner, removeGroupLearner } from "@/lib/api";
 import { db } from "@/lib/db";
+import { groupAccessWhere } from "@/lib/access-scope";
 import { jsonError, readJson } from "@/lib/http";
 import { requireWorkspace, WorkspaceError } from "@/lib/workspace";
 import { groupRosterWhere } from "@/lib/scope-rules";
@@ -13,9 +14,18 @@ export async function GET(request: Request, { params }: RouteContext) {
   try {
     const ctx = await requireWorkspace();
     const { groupId } = await params;
-    const group = await db.teachingGroup.findFirst({ where: { id: groupId, centerId: ctx.center.id }, include: { learners: { where: groupRosterWhere(ctx.membership.role, ctx.user.id), include: { learner: true } } } });
+    const group = await db.teachingGroup.findFirst({
+      where: { id: groupId, centerId: ctx.center.id },
+      include: { learners: { where: groupRosterWhere(ctx.membership.role, ctx.user.id), include: { learner: true } } },
+    });
     if (!group) throw new WorkspaceError("Group not found.", 404);
-    if (ctx.membership.role === "TEACHER" && !group.learners.length) throw new WorkspaceError("This class is not assigned to you.", 403);
+    if (ctx.membership.role === "TEACHER") {
+      const visible = await db.teachingGroup.findFirst({
+        where: { id: groupId, centerId: ctx.center.id, ...groupAccessWhere(ctx.user.id) },
+        select: { id: true },
+      });
+      if (!visible) throw new WorkspaceError("This class is not assigned to you.", 403);
+    }
     return NextResponse.json({ data: group.learners.map((item) => item.learner) });
   } catch (error) {
     return jsonError(error, request);

@@ -5,6 +5,7 @@ import { assertCanManage, centerStaff } from "@/lib/api";
 import { db } from "@/lib/db";
 import { sendEmail } from "@/lib/email";
 import { jsonError, readJson } from "@/lib/http";
+import { enforceRateLimit, RATE_LIMITS } from "@/lib/rate-limit";
 import { invitationSchema } from "@/lib/validation";
 import { requireWorkspace, WorkspaceError } from "@/lib/workspace";
 
@@ -21,6 +22,7 @@ export async function POST(request: Request) {
   try {
     const ctx = await requireWorkspace();
     await assertCanManage(ctx);
+    enforceRateLimit(request, "team.invite", RATE_LIMITS.invitationSend, ctx.user.id);
     const parsed = invitationSchema.safeParse(await readJson(request));
     if (!parsed.success) {
       throw new WorkspaceError(parsed.error.issues[0]?.message ?? "Invalid invitation.", 422);

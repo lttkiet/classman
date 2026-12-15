@@ -55,11 +55,27 @@ async function applyEffect(
   entry: Entry,
   centreCancelled: boolean,
 ) {
-  // Undo the previous effect before applying the new one.
+  // Undo the previous effect before applying the new one. Restores are clamped
+  // to the entry quantity so a correction can never recreate spent credit.
   if (participant.feeDelta < 0 && participant.creditEntryId) {
-    await tx.creditEntry.update({ where: { id: participant.creditEntryId }, data: { remaining: { increment: 1 } } });
+    const entry = await tx.creditEntry.findFirst({
+      where: { id: participant.creditEntryId, centerId: ctx.center.id, learnerId: participant.learnerId },
+      select: { id: true, quantity: true, remaining: true },
+    });
+    if (entry) {
+      const restored = Math.min(entry.quantity, entry.remaining + Math.abs(participant.feeDelta));
+      if (restored !== entry.remaining) {
+        await tx.creditEntry.update({ where: { id: entry.id }, data: { remaining: restored } });
+      }
+    }
   } else if (participant.feeDelta > 0 && participant.creditEntryId) {
-    await tx.creditEntry.update({ where: { id: participant.creditEntryId }, data: { remaining: { decrement: 1 } } });
+    const entry = await tx.creditEntry.findFirst({
+      where: { id: participant.creditEntryId, centerId: ctx.center.id, learnerId: participant.learnerId },
+      select: { id: true, quantity: true, remaining: true },
+    });
+    if (entry && entry.remaining > 0) {
+      await tx.creditEntry.update({ where: { id: entry.id }, data: { remaining: entry.remaining - 1 } });
+    }
   }
 
   const attendance = centreCancelled ? "CENTRE_CANCELLED" : entry.attendance;
@@ -85,15 +101,17 @@ async function applyEffect(
   }
 
   if (hasPackage && delta < 0) {
+    const now = new Date();
+    const unexpired = { OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] };
     // A linked make-up lesson consumes the credit preserved for the missed session.
     const preserved = session.makeUpForId
       ? await tx.creditEntry.findFirst({
-          where: { centerId: ctx.center.id, learnerId: participant.learnerId, kind: "LESSON", sourceSessionId: session.makeUpForId, remaining: { gt: 0 } },
+          where: { centerId: ctx.center.id, learnerId: participant.learnerId, kind: "LESSON", sourceSessionId: session.makeUpForId, remaining: { gt: 0 }, ...unexpired },
           orderBy: { createdAt: "asc" },
         })
       : null;
     const available = preserved ?? await tx.creditEntry.findFirst({
-      where: { centerId: ctx.center.id, learnerId: participant.learnerId, kind: "LESSON", remaining: { gt: 0 } },
+      where: { centerId: ctx.center.id, learnerId: participant.learnerId, kind: "LESSON", remaining: { gt: 0 }, ...unexpired },
       orderBy: { createdAt: "asc" },
     });
     if (available) {
@@ -159,6 +177,9 @@ export async function saveAttendance(
     });
     if (!freshSession) throw new WorkspaceError("Session not found.", 404);
     if (freshSession.status === "CANCELLED") throw new WorkspaceError("This session is cancelled.", 409);
+    if (freshSession.completedAt && !parsed.data.entries.some((entry) => entry.overrideReason?.trim())) {
+      throw new WorkspaceError("Completed sessions can only be corrected with a reason.", 422);
+    }
 
     const saved = [];
     for (const entry of parsed.data.entries) {
@@ -198,8 +219,17 @@ export async function saveAttendance(
         after: { attendance: updated.attendance, feeEffect: updated.feeEffect, feeDelta: updated.feeDelta },
       }, tx);
     }
-    if (session.completedAt) {
-      await tx.teachingSession.update({ where: { id: session.id }, data: { completedAt: null } });
+    if (freshSession.completedAt) {
+      // Corrections on a completed session keep it completed; reopening would
+      // silently contradict the recorded completion.
+      await recordAudit({
+        centerId: ctx.center.id,
+        actorId: ctx.user.id,
+        entityType: "TeachingSession",
+        entityId: freshSession.id,
+        action: "session.attendance_corrected",
+        after: { completedAt: freshSession.completedAt, entries: parsed.data.entries.length },
+      }, tx);
     }
     return saved;
   };
@@ -216,7 +246,14 @@ export async function attendancePreview(ctx: WorkspaceContext, sessionId: string
           learner: {
             include: {
               enrolments: { where: { status: "ACTIVE" }, include: { tuitionPlan: true } },
-              creditEntries: { where: { kind: "LESSON", remaining: { gt: 0 } }, select: { remaining: true } },
+              creditEntries: {
+                where: {
+                  kind: "LESSON",
+                  remaining: { gt: 0 },
+                  OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
+                },
+                select: { remaining: true },
+              },
             },
           },
         },

@@ -60,6 +60,7 @@ export const resourceSchemas = {
     attendance: z.enum(attendanceValues).optional(),
     location: z.string().trim().max(160).nullish(),
     teacherId: z.string().min(1).optional().nullable(),
+    makeUpForId: z.string().min(1).optional().nullable(),
   }),
   lessons: z.object({
     title: z.string().trim().min(2).max(160),
@@ -167,6 +168,9 @@ export const enrolmentSchema = z.object({
   message: "Choose a class or a teacher for this enrolment.",
 }).refine((input) => !input.tuitionType || Boolean(input.amount), {
   message: "Enter the tuition amount.",
+}).refine((input) => !input.endDate || !input.startDate || new Date(input.endDate) >= new Date(input.startDate), {
+  message: "End date must be on or after the start date.",
+  path: ["endDate"],
 });
 
 export const tuitionSetupSchema = z.object({
@@ -180,15 +184,27 @@ export const tuitionSetupSchema = z.object({
   firstChargeNote: z.string().trim().max(500).optional().nullable(),
 });
 
-export const schedulePatternSchema = z.object({
+const scheduleTimeSchema = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/, "Use a 24-hour time such as 09:30.");
+
+export const schedulePatternFields = z.object({
   groupId: z.string().min(1),
   weekdays: z.array(z.number().int().min(1).max(7)).min(1),
-  startTime: z.string().regex(/^\d{2}:\d{2}$/),
-  endTime: z.string().regex(/^\d{2}:\d{2}$/),
+  startTime: scheduleTimeSchema,
+  endTime: scheduleTimeSchema,
   effectiveFrom: z.iso.datetime(),
   effectiveTo: z.iso.datetime().optional().nullable(),
-  timezone: z.string().max(80).optional(),
+  timezone: timezoneSchema.optional(),
 });
+
+export const schedulePatternSchema = schedulePatternFields
+  .refine((input) => input.endTime > input.startTime, {
+    message: "End time must be after the start time.",
+    path: ["endTime"],
+  })
+  .refine((input) => !input.effectiveTo || new Date(input.effectiveTo) > new Date(input.effectiveFrom), {
+    message: "Schedule end date must be after the start date.",
+    path: ["effectiveTo"],
+  });
 
 export const parentContactSchema = z.object({
   learnerId: z.string().min(1),

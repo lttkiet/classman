@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import sanitize from "sanitize-filename";
 import { listPayments, recordPayment } from "@/lib/fees";
-import { jsonError, readJson } from "@/lib/http";
+import { jsonError, readFormData, readJson } from "@/lib/http";
 import { hashRequest, hashUpload, withIdempotency } from "@/lib/idempotency";
 import { ALLOWED_IMAGE_TYPES, validateUpload } from "@/lib/upload";
 import { requireWorkspace, WorkspaceError } from "@/lib/workspace";
@@ -25,7 +25,7 @@ export async function POST(request: Request) {
     let hashSource: unknown;
 
     if (contentType.includes("multipart/form-data")) {
-      const formData = await request.formData();
+      const formData = await readFormData(request, MAX_PROOF_BYTES + 256 * 1024);
       const rawAllocations = formData.get("allocations");
       let allocations: unknown = undefined;
       if (typeof rawAllocations === "string" && rawAllocations.trim()) {

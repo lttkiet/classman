@@ -671,6 +671,7 @@ model Payment {
   proofFileName    String?
   proofContentType String?
   proofData        Bytes?
+  creditEntryId    String?
   createdAt        DateTime            @default(now())
   center         Center              @relation(fields: [centerId], references: [id], onDelete: Cascade)
   learner        Learner             @relation(fields: [learnerId], references: [id], onDelete: Cascade)
@@ -678,6 +679,7 @@ model Payment {
   allocations    PaymentAllocation[]
 
   @@index([centerId, learnerId, recordedAt])
+  @@index([creditEntryId])
 }
 
 model PaymentAllocation {
@@ -701,12 +703,14 @@ model CreditEntry {
   remaining       Int
   reason          String
   sourceSessionId String?
+  sourcePaymentId String?
   expiresAt       DateTime?
   createdAt       DateTime   @default(now())
   center          Center     @relation(fields: [centerId], references: [id], onDelete: Cascade)
   learner         Learner    @relation(fields: [learnerId], references: [id], onDelete: Cascade)
 
   @@index([centerId, learnerId, kind])
+  @@index([sourcePaymentId])
 }
 
 model Message {
