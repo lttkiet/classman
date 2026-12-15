@@ -26,6 +26,7 @@ export async function GET(request: Request, { params }: RouteContext) {
       headers: {
         "Content-Type": payment.proofContentType,
         "Content-Disposition": `inline; filename="${(payment.proofFileName ?? "proof").replace(/[^a-zA-Z0-9._-]/g, "_")}"`,
+        "X-Content-Type-Options": "nosniff",
         "Cache-Control": "private, max-age=300",
       },
     });

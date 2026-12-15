@@ -43,8 +43,8 @@ function valueAt(row: JsonRow, path: string, language: "en" | "vi", t: (text: st
   if (path === "learners.length") return String(rowCount(row, "learners"));
   if (path === "classes.length") return String(rowCount(row, "classes"));
   if (path === "period") {
-    const start = row.startDate ? formatMediumDate(String(row.startDate), language, timezone) : "";
-    const end = row.endDate ? formatMediumDate(String(row.endDate), language, timezone) : "";
+    const start = row.startDate ? formatMediumDate(String(row.startDate), language, "UTC") : "";
+    const end = row.endDate ? formatMediumDate(String(row.endDate), language, "UTC") : "";
     if (start && end) return `${start} – ${end}`;
     if (start) return t("From {date}").replace("{date}", start);
     if (end) return t("Until {date}").replace("{date}", end);
@@ -117,11 +117,13 @@ function ResourcePage({ config, role, section }: { config: Config; role: string;
   const [rosterGroup, setRosterGroup] = useState<JsonRow | null>(null);
   const [creating, setCreating] = useState(false);
   const [toast, setToast] = useState<"deleted" | "saved" | "updated" | null>(null);
+  const [bulkCancelOpen, setBulkCancelOpen] = useState(false);
+  const [bulkCancelReason, setBulkCancelReason] = useState("");
   const [error, setError] = useState("");
   const manager = role === "OWNER" || role === "MANAGER";
   const canCreate = manager || ["sessions", "notes", "progress"].includes(config.resource);
   const fields = useMemo(() => config.fields
-    .filter((field) => manager || field.name !== "teacherId")
+    .filter((field) => manager || !["teacherId", "mainTeacherId", "assignedTeacherId"].includes(field.name))
     .map((field) => manager && field.name === "teacherId" ? { ...field, required: true } : field), [config.fields, manager]);
   const editorConfig = useMemo(() => ({ ...config, fields }), [config, fields]);
 
@@ -416,14 +418,14 @@ function ResourcePage({ config, role, section }: { config: Config; role: string;
   const secondaryColumn = visibleColumns[1];
 
   function primaryValue(row: JsonRow) {
-    if (config.resource === "sessions") return valueAt(row, "title", language, t);
-    return primaryColumn ? valueAt(row, primaryColumn.key, language, t) : "";
+    if (config.resource === "sessions") return valueAt(row, "title", language, t, timezone);
+    return primaryColumn ? valueAt(row, primaryColumn.key, language, t, timezone) : "";
   }
 
   function secondaryValue(row: JsonRow) {
     if (config.resource === "learners") {
-      const email = valueAt(row, "email", language, t);
-      return email === "—" ? "" : email;
+      const email = valueAt(row, "email", language, t, timezone);
+      return email === "-" ? "" : email;
     }
     if (config.resource === "groups") {
       const count = rowCount(row, "learners");
@@ -434,7 +436,7 @@ function ResourcePage({ config, role, section }: { config: Config; role: string;
       return count ? t("{count} classes", { count }) : t("No classes yet");
     }
     if (config.resource === "sessions") return formatDateTime(String(row.startsAt), language, timezone);
-    return secondaryColumn ? valueAt(row, secondaryColumn.key, language, t) : "";
+    return secondaryColumn ? valueAt(row, secondaryColumn.key, language, t, timezone) : "";
   }
 
   function primaryHref(row: JsonRow) {
@@ -457,7 +459,7 @@ function ResourcePage({ config, role, section }: { config: Config; role: string;
           : ["ARCHIVED", "NOT_MARKED", "COMPLETED"].includes(raw)
             ? "secondary" as const
             : "default" as const;
-    return <Badge variant={variant}>{valueAt(row, key, language, t)}</Badge>;
+    return <Badge variant={variant}>{valueAt(row, key, language, t, timezone)}</Badge>;
   }
 
   function rowActions(row: JsonRow) {
@@ -628,15 +630,20 @@ function ResourcePage({ config, role, section }: { config: Config; role: string;
 
   function exportCsv(exportRows: JsonRow[] = sorted) {
     const cols = visibleColumns;
-    const escape = (val: string) => `"${val.replaceAll('"', '""')}"`;
+    const escape = (val: string) => {
+      const safe = /^\s*[=+\-@\t\r]/.test(val) ? `'${val}` : val;
+      return `"${safe.replaceAll('"', '""')}"`;
+    };
     const header = cols.map((col) => escape(t(col.label))).join(",");
     const body = exportRows.map((row) => cols.map((col) => escape(valueAt(row, col.key, language, t, timezone))).join(",")).join("\n");
-    const blob = new Blob([`${header}\n${body}`], { type: "text/csv;charset=utf-8;" });
+    const blob = new Blob([`\uFEFF${header}\n${body}`], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
     link.download = `${apiResource(config.resource)}.csv`;
+    document.body.appendChild(link);
     link.click();
+    link.remove();
     URL.revokeObjectURL(url);
   }
 
@@ -839,7 +846,7 @@ function ResourcePage({ config, role, section }: { config: Config; role: string;
                   </Button>
                 )}
                 {selectedRows.some((row) => row.status !== "CANCELLED") && (
-                  <Button type="button" variant="outline" size="sm" disabled={bulkBusy} onClick={() => void bulkPatch({ status: "CANCELLED" })}>
+                  <Button type="button" variant="outline" size="sm" disabled={bulkBusy} onClick={() => { setBulkCancelReason(""); setBulkCancelOpen(true); }}>
                     {t("Cancel")}
                   </Button>
                 )}
@@ -934,7 +941,7 @@ function ResourcePage({ config, role, section }: { config: Config; role: string;
               <TableCell><Checkbox aria-label={t("Select row")} checked={selectedIds.includes(String(row.id))} onCheckedChange={(checked) => setSelectedIds((current) => checked ? [...current, String(row.id)] : current.filter((id) => id !== String(row.id)))} /></TableCell>
               {visibleColumns.map((column, index) => <TableCell key={column.key}>
                 {index === 0 && (config.resource === "learners" || config.resource === "groups" || config.resource === "grades") ? (
-                  <div className="person-cell"><div className="person-avatar">{initials(valueAt(row, column.key, language, t))}</div><div><div className="person-name">{config.resource === "learners" ? <Link className="text-link" href={`/students/${row.id}`}>{valueAt(row, column.key, language, t)}</Link> : config.resource === "groups" ? <Link className="text-link" href={`/classes/${row.id}`}>{valueAt(row, column.key, language, t)}</Link> : <Link className="text-link" href={`/grades/${row.id}`}>{valueAt(row, column.key, language, t)}</Link>}</div>{showSubline && <div className="person-sub">{config.resource === "learners" ? valueAt(row, "email", language, t) : config.resource === "grades" ? (rowCount(row, "classes") ? t("{count} classes", { count: rowCount(row, "classes") }) : t("No classes yet")) : rowCount(row, "learners") ? t(rowCount(row, "learners") === 1 ? "{count} student" : "{count} students", { count: rowCount(row, "learners") }) : t("No students yet")}</div>}</div></div>
+                  <div className="person-cell"><div className="person-avatar">{initials(valueAt(row, column.key, language, t, timezone))}</div><div><div className="person-name">{config.resource === "learners" ? <Link className="text-link" href={`/students/${row.id}`}>{valueAt(row, column.key, language, t, timezone)}</Link> : config.resource === "groups" ? <Link className="text-link" href={`/classes/${row.id}`}>{valueAt(row, column.key, language, t, timezone)}</Link> : <Link className="text-link" href={`/grades/${row.id}`}>{valueAt(row, column.key, language, t, timezone)}</Link>}</div>{showSubline && <div className="person-sub">{config.resource === "learners" ? valueAt(row, "email", language, t, timezone) : config.resource === "grades" ? (rowCount(row, "classes") ? t("{count} classes", { count: rowCount(row, "classes") }) : t("No classes yet")) : rowCount(row, "learners") ? t(rowCount(row, "learners") === 1 ? "{count} student" : "{count} students", { count: rowCount(row, "learners") }) : t("No students yet")}</div>}</div></div>
                 ) : column.key === "learner.name" && row.group ? (
                   <Link className="text-link" href={`/classes/${String((row.group as JsonRow).id)}`}>{String((row.group as JsonRow).name ?? t("Class"))}</Link>
                 ) : column.key === "learner.name" && row.learner ? (
@@ -946,12 +953,12 @@ function ResourcePage({ config, role, section }: { config: Config; role: string;
                 ) : column.key === "session.title" && row.session ? (
                   <Link className="text-link" href={`/sessions/${String((row.session as JsonRow).id)}`}>{String((row.session as JsonRow).title)}</Link>
                 ) : config.resource === "sessions" && (index === 0 || column.key === "title") ? (
-                  <Link className="text-link font-medium" href={`/sessions/${row.id}`}>{valueAt(row, column.key, language, t)}</Link>
+                  <Link className="text-link font-medium" href={`/sessions/${row.id}`}>{valueAt(row, column.key, language, t, timezone)}</Link>
                 ) : (index === 0 || (config.resource === "progress" && column.key === "subject")) ? (
-                  <button type="button" className="text-link text-left font-medium" onClick={() => setViewing(row)}>{valueAt(row, column.key, language, t)}</button>
+                  <button type="button" className="text-link text-left font-medium" onClick={() => setViewing(row)}>{valueAt(row, column.key, language, t, timezone)}</button>
                 ) : column.key === "status" || column.key === "attendance" ? (
                   badgeFor(row, column.key)
-                ) : <span>{valueAt(row, column.key, language, t)}</span>}
+                ) : <span>{valueAt(row, column.key, language, t, timezone)}</span>}
               </TableCell>)}
               <TableCell><div style={{ display: "flex", justifyContent: "flex-end", gap: 3 }}>{rowActions(row)}</div></TableCell>
             </TableRow>)}</TableBody>
@@ -1007,15 +1014,23 @@ function ResourcePage({ config, role, section }: { config: Config; role: string;
     {rosterGroup && <GroupRosterDialog group={rosterGroup} onClose={() => setRosterGroup(null)} onChanged={() => void load()} />}
     {creating && <RecordModal config={editorConfig} row={editing} lookups={lookups} onClose={() => setCreating(false)} onSaved={async () => { setCreating(false); await load(); setToast("saved"); setTimeout(() => setToast(null), TOAST_DELAY_MS); }} />}
     {toast && <div className="toast" role="status">{t(toast === "deleted" ? "{item} deleted." : toast === "updated" ? "Changes saved." : "{item} saved.", { item: t(config.singular) })}</div>}
+    {bulkCancelOpen && <DialogShell labelledBy="bulk-cancel-heading" description={t("Add a reason for cancelling the selected sessions.")} onClose={() => setBulkCancelOpen(false)}>
+      <header className="modal-head"><div><h2 id="bulk-cancel-heading">{t("Cancel selected sessions")}</h2></div><Button variant="ghost" size="sm" onClick={() => setBulkCancelOpen(false)} aria-label={t("Close")}><X size={17} /></Button></header>
+      <form className="modal-body" onSubmit={(event) => { event.preventDefault(); const reason = bulkCancelReason.trim(); if (!reason) return; setBulkCancelOpen(false); setBulkCancelReason(""); void bulkPatch({ status: "CANCELLED", reason }); }}>
+        <div className="field"><Label htmlFor="bulk-cancel-reason">{t("Reason")} *</Label><Input id="bulk-cancel-reason" autoFocus value={bulkCancelReason} onChange={(event) => setBulkCancelReason(event.target.value)} required maxLength={500} /></div>
+        <div className="modal-actions"><Button type="button" variant="ghost" size="sm" onClick={() => setBulkCancelOpen(false)}>{t("Keep sessions")}</Button><Button type="submit" variant="destructive" loading={bulkBusy}>{t("Cancel sessions")}</Button></div>
+      </form>
+    </DialogShell>}
   </main>;
 }
 
 function RecordDetails({ config, row, lookups, onClose, onEdit }: { config: Config; row: JsonRow; lookups: Record<string, JsonRow[]>; onClose: () => void; onEdit?: () => void }) {
   const { language, t } = useLanguage();
+  const { timezone } = useWorkspaceFormat();
   function detail(field: Field) {
-    if (field.kind === "datetime-local" && row[field.name]) return new Intl.DateTimeFormat(language === "vi" ? "vi-VN" : "en", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Ho_Chi_Minh" }).format(new Date(String(row[field.name])));
+    if (field.kind === "datetime-local" && row[field.name]) return new Intl.DateTimeFormat(language === "vi" ? "vi-VN" : "en", { dateStyle: "medium", timeStyle: "short", timeZone: timezone }).format(new Date(String(row[field.name])));
     if (field.kind === "date" && row[field.name]) return formatMediumDate(String(row[field.name]), language, "UTC");
-    const relations: Record<string, string> = { learnerId: "learner", groupId: "group", gradeId: "grade", sessionId: "session", teacherId: "teacher", assignedTeacherId: "assignedTeacher" };
+    const relations: Record<string, string> = { learnerId: "learner", groupId: "group", gradeId: "grade", sessionId: "session", teacherId: "teacher", mainTeacherId: "mainTeacher", assignedTeacherId: "assignedTeacher" };
     const relation = relations[field.name];
     if (relation) {
       const record = row[relation] as JsonRow | undefined;
@@ -1029,17 +1044,18 @@ function RecordDetails({ config, row, lookups, onClose, onEdit }: { config: Conf
       if (field.name === "sessionId" && row.sessionId) return <Link href={`/sessions/${String(row.sessionId)}`} className="text-link">{label}</Link>;
       return label;
     }
-    return valueAt(row, field.name, language, t);
+    return valueAt(row, field.name, language, t, timezone);
   }
   return <DialogShell labelledBy="record-details-heading" onClose={onClose}><header className="modal-head"><h2 id="record-details-heading">{t("View details")} · {t(config.singular)}</h2><Button variant="ghost" size="sm" onClick={onClose} aria-label={t("Close")}><X size={17} /></Button></header><div className="modal-body"><dl className="form-grid">{config.fields.map((field) => <div className={`field ${field.full ? "full" : ""}`} key={field.name}><dt>{t(field.label)}</dt><dd style={{ margin: 0, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{detail(field)}</dd></div>)}</dl>{onEdit && <div className="modal-actions"><Button type="button" variant="outline" size="sm" onClick={onEdit}><Pencil size={13} />{t("Edit")}</Button></div>}</div></DialogShell>;
 }
 
 function RecordModal({ config, row, lookups, onClose, onSaved }: { config: Config; row: JsonRow | null; lookups: Record<string, JsonRow[]>; onClose: () => void; onSaved: () => void }) {
   const { t } = useLanguage();
+  const { timezone } = useWorkspaceFormat();
   const [form, setForm] = useState<JsonRow>(() => {
     const initial: JsonRow = { ...(row ?? {}) };
     if (!row) for (const field of config.fields) if (field.options?.length) initial[field.name] = field.options[0].value;
-    for (const field of config.fields) if (field.kind === "datetime-local" && (typeof initial[field.name] === "string" || initial[field.name] instanceof Date)) initial[field.name] = centerLocalValue(initial[field.name] as string | Date);
+    for (const field of config.fields) if (field.kind === "datetime-local" && (typeof initial[field.name] === "string" || initial[field.name] instanceof Date)) initial[field.name] = centerLocalValue(initial[field.name] as string | Date, timezone);
     for (const field of config.fields) if (field.kind === "date" && (typeof initial[field.name] === "string" || initial[field.name] instanceof Date)) initial[field.name] = new Date(initial[field.name] as string | Date).toISOString().slice(0, 10);
     if (config.resource === "sessions") { initial.learnerId ??= ""; initial.groupId ??= ""; }
     if (config.resource === "assignments") { initial.learnerId ??= ""; initial.groupId ??= ""; }
@@ -1059,7 +1075,7 @@ function RecordModal({ config, row, lookups, onClose, onSaved }: { config: Confi
     setError("");
     try {
       const values = hasTarget ? { ...form, [targetType === "learnerId" ? "groupId" : "learnerId"]: null } : form;
-      const payload = recordPayload(config.resource, values, config.fields, Boolean(row));
+      const payload = recordPayload(config.resource, values, config.fields, Boolean(row), timezone);
       if (hasTarget && !payload[targetType]) throw new Error("Choose a student or class.");
       if (config.resource === "sessions" && new Date(String(payload.endsAt)) <= new Date(String(payload.startsAt))) throw new Error("End time must be after start time.");
       if (config.resource === "groups" && payload.startDate && payload.endDate && new Date(String(payload.endDate)) < new Date(String(payload.startDate))) throw new Error("Class end date must be on or after the start date.");
@@ -1076,10 +1092,10 @@ function RecordModal({ config, row, lookups, onClose, onSaved }: { config: Confi
     if (field.name === "gradeId") return (lookups.grades ?? []).map((item) => ({ value: String(item.id), label: String(item.name) }));
     if (field.name === "sessionId") return (lookups.sessions ?? []).map((item) => ({ value: String(item.id), label: String(item.title) }));
     if (field.name === "assignedTeacherId") return (lookups.team ?? []).map((item) => ({ value: String(item.id), label: String(item.name) }));
-    if (field.name === "teacherId") return (lookups.team ?? []).map((item) => ({ value: String(item.id), label: String(item.name) }));
+    if (field.name === "teacherId" || field.name === "mainTeacherId") return (lookups.team ?? []).map((item) => ({ value: String(item.id), label: String(item.name) }));
     return field.options ?? [];
   }
-  return <DialogShell labelledBy="record-heading" onClose={onClose}><header className="modal-head"><div><h2 id="record-heading">{t(row ? "Update" : "Add")} {t(config.singular)}</h2></div><Button variant="ghost" size="sm" onClick={onClose} aria-label={t("Close")}><X size={17} /></Button></header><form onSubmit={submit} className="modal-body">{hasTarget && <fieldset className="target-choice"><legend>{t("Who is this for?")}</legend><div className="segmented-control">{(config.resource === "assignments" ? ["groupId", "learnerId"] : ["learnerId", "groupId"]).map((value) => <Button key={value} type="button" variant={targetType === value ? "default" : "ghost"} size="sm" onClick={() => setTargetType(value)}>{t(value === "learnerId" ? "One student" : "Whole class")}</Button>)}</div></fieldset>}{config.resource === "sessions" && <p className="field-hint">{t("Times shown in Vietnam time (UTC+7)")}</p>}<div className="form-grid">{visibleFields.map((field) => <div className={`field ${field.full ? "full" : ""}`} key={field.name}><Label htmlFor={field.name}>{t(field.label)}{field.required || (hasTarget && field.name === targetType) ? " *" : ""}</Label>{field.kind === "textarea" ? <Textarea id={field.name} value={String(form[field.name] ?? "")} onChange={(event) => setForm({ ...form, [field.name]: event.target.value })} required={field.required || (hasTarget && field.name === targetType)} /> : field.kind === "select" ? <Select id={field.name} value={String(form[field.name] ?? "")} onChange={(event) => setForm({ ...form, [field.name]: event.target.value })} required={field.required || (hasTarget && field.name === targetType)}><option value="">{t("Choose {item}…", { item: t(field.label.toLowerCase()) })}</option>{options(field).map((option) => <option key={option.value} value={option.value}>{t(option.label)}</option>)}</Select> : <Input id={field.name} type={field.kind ?? "text"} step={field.kind === "number" ? "any" : undefined} value={String(form[field.name] ?? "")} onChange={(event) => setForm({ ...form, [field.name]: event.target.value })} required={field.required || (hasTarget && field.name === targetType)} />}{field.kind === "select" && !field.options && options(field).length === 0 && <p className="field-hint">{t("No options available yet.")} <Link href={field.name === "gradeId" ? "/grades" : field.name === "groupId" ? "/classes" : field.name === "learnerId" ? "/students" : "/team"}>{t(field.name === "gradeId" ? "Set up grades" : field.name === "groupId" ? "Set up classes" : field.name === "learnerId" ? "Check students" : "Check team")}</Link></p>}</div>)}</div>{error && <p className="form-error" role="alert" style={{ marginTop: 12 }}>{t(error)}</p>}<div className="modal-actions"><Button type="button" variant="ghost" size="sm" onClick={onClose}>{t("Cancel")}</Button><Button disabled={busy}>{busy ? t("Saving…") : row ? t("Save changes") : t("Add")}</Button></div></form></DialogShell>;
+  return <DialogShell labelledBy="record-heading" onClose={onClose}><header className="modal-head"><div><h2 id="record-heading">{t(row ? "Update" : "Add")} {t(config.singular)}</h2></div><Button variant="ghost" size="sm" onClick={onClose} aria-label={t("Close")}><X size={17} /></Button></header><form onSubmit={submit} className="modal-body">{hasTarget && <fieldset className="target-choice"><legend>{t("Who is this for?")}</legend><div className="segmented-control">{(config.resource === "assignments" ? ["groupId", "learnerId"] : ["learnerId", "groupId"]).map((value) => <Button key={value} type="button" variant={targetType === value ? "default" : "ghost"} size="sm" onClick={() => setTargetType(value)}>{t(value === "learnerId" ? "One student" : "Whole class")}</Button>)}</div></fieldset>}{config.resource === "sessions" && <p className="field-hint">{t("Timezone")}: {timezone}</p>}<div className="form-grid">{visibleFields.map((field) => <div className={`field ${field.full ? "full" : ""}`} key={field.name}><Label htmlFor={field.name}>{t(field.label)}{field.required || (hasTarget && field.name === targetType) ? " *" : ""}</Label>{field.kind === "textarea" ? <Textarea id={field.name} value={String(form[field.name] ?? "")} onChange={(event) => setForm({ ...form, [field.name]: event.target.value })} required={field.required || (hasTarget && field.name === targetType)} /> : field.kind === "select" ? <Select id={field.name} value={String(form[field.name] ?? "")} onChange={(event) => setForm({ ...form, [field.name]: event.target.value })} required={field.required || (hasTarget && field.name === targetType)}><option value="">{t("Choose {item}…", { item: t(field.label.toLowerCase()) })}</option>{options(field).map((option) => <option key={option.value} value={option.value}>{t(option.label)}</option>)}</Select> : <Input id={field.name} type={field.kind ?? "text"} step={field.kind === "number" ? "any" : undefined} value={String(form[field.name] ?? "")} onChange={(event) => setForm({ ...form, [field.name]: event.target.value })} required={field.required || (hasTarget && field.name === targetType)} />}{field.kind === "select" && !field.options && options(field).length === 0 && <p className="field-hint">{t("No options available yet.")} <Link href={field.name === "gradeId" ? "/grades" : field.name === "groupId" ? "/classes" : field.name === "learnerId" ? "/students" : "/team"}>{t(field.name === "gradeId" ? "Set up grades" : field.name === "groupId" ? "Set up classes" : field.name === "learnerId" ? "Check students" : "Check team")}</Link></p>}</div>)}</div>{error && <p className="form-error" role="alert" style={{ marginTop: 12 }}>{t(error)}</p>}<div className="modal-actions"><Button type="button" variant="ghost" size="sm" onClick={onClose}>{t("Cancel")}</Button><Button disabled={busy}>{busy ? t("Saving…") : row ? t("Save changes") : t("Add")}</Button></div></form></DialogShell>;
 }
 
 function GroupRosterDialog({ group, onClose, onChanged }: { group: JsonRow; onClose: () => void; onChanged: () => void }) {

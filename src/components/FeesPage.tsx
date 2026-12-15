@@ -89,9 +89,11 @@ export function FeesPage({ initialStudent }: { initialStudent?: string }) {
   const filtered = useMemo(() => students.filter((student) => `${student.name} ${student.classes.join(" ")}`.toLowerCase().includes(search.toLowerCase())), [students, search]);
   const summary = useMemo(() => {
     if (!detail) return { due: 0, moneyCredit: 0, lessonCredit: 0, balance: 0 };
+    const now = new Date();
+    const usable = (credit: Credit) => !credit.expiresAt || new Date(credit.expiresAt) > now;
     const due = detail.charges.filter((charge) => charge.status !== "CANCELLED").reduce((sum, charge) => sum + Math.max(0, charge.amount - paid(charge)), 0);
-    const moneyCredit = detail.creditEntries.filter((credit) => credit.kind === "MONEY").reduce((sum, credit) => sum + credit.remaining, 0);
-    const lessonCredit = detail.creditEntries.filter((credit) => credit.kind === "LESSON").reduce((sum, credit) => sum + credit.remaining, 0);
+    const moneyCredit = detail.creditEntries.filter((credit) => credit.kind === "MONEY" && usable(credit)).reduce((sum, credit) => sum + credit.remaining, 0);
+    const lessonCredit = detail.creditEntries.filter((credit) => credit.kind === "LESSON" && usable(credit)).reduce((sum, credit) => sum + credit.remaining, 0);
     return { due, moneyCredit, lessonCredit, balance: due - Math.max(0, moneyCredit) };
   }, [detail]);
 

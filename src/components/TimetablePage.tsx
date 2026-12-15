@@ -258,7 +258,7 @@ export function TimetablePage({ role, userId }: { role: string; userId: string }
           <Badge variant={style.badgeVariant}>{t(style.label)}</Badge>
         </Link>; })}</div>}
       </section>)}</div>}
-    {creating && <CreateSessionModal picker={picker} teachers={teachers} manager={manager} userId={userId} timezone={timezone} onClose={() => setCreating(false)} onSaved={async () => { setCreating(false); await load(); }} />}
+    {creating && <CreateSessionModal picker={picker} teachers={teachers} manager={manager} userId={userId} timezone={timezone} defaultDate={dayKey(baseDate)} onClose={() => setCreating(false)} onSaved={async () => { setCreating(false); await load(); }} />}
   </main>;
 }
 
@@ -266,9 +266,9 @@ function localIso(date: string, time: string, timezone: string) {
   return zonedDateTimeToIso(date, time, timezone);
 }
 
-function CreateSessionModal({ picker, teachers, manager, userId, timezone, onClose, onSaved }: { picker: Picker; teachers: Teacher[]; manager: boolean; userId: string; timezone: string; onClose: () => void; onSaved: () => void }) {
+function CreateSessionModal({ picker, teachers, manager, userId, timezone, defaultDate, onClose, onSaved }: { picker: Picker; teachers: Teacher[]; manager: boolean; userId: string; timezone: string; defaultDate?: string; onClose: () => void; onSaved: () => void }) {
   const { t } = useLanguage();
-  const today = formatDayKey(new Date(), timezone);
+  const today = defaultDate || formatDayKey(new Date(), timezone);
   const [title, setTitle] = useState("");
   const [date, setDate] = useState(today);
   const [start, setStart] = useState("17:00");

@@ -147,6 +147,7 @@ export async function createSchedulePattern(ctx: WorkspaceContext, input: unknow
   const group = await db.teachingGroup.findFirst({ where: { id: parsed.data.groupId, centerId: ctx.center.id, status: "ACTIVE" } });
   if (!group) throw new WorkspaceError("Class not found.", 404);
   if (!isManager(ctx.membership.role) && group.mainTeacherId !== ctx.user.id) throw new WorkspaceError("Only the class main teacher or a manager can change the schedule.", 403);
+  if (!group.mainTeacherId) throw new WorkspaceError("Assign a main teacher before generating lessons.", 422);
   if (parsed.data.endTime <= parsed.data.startTime) throw new WorkspaceError("End time must be after the start time.", 422);
   if (parsed.data.effectiveTo && new Date(parsed.data.effectiveTo) <= new Date(parsed.data.effectiveFrom)) {
     throw new WorkspaceError("Schedule end date must be after the start date.", 422);

@@ -19,6 +19,13 @@ test("teacher session edits send editable fields without reassignment or relatio
   assert.equal(recordPayload("sessions", { teacherId: "teacher-2" }, [{ name: "teacherId" }], true).teacherId, "teacher-2");
 });
 
+test("datetime-local values convert using the workspace timezone", () => {
+  const payload = recordPayload("assignments", { dueAt: "2026-10-10T10:00" }, [
+    { name: "dueAt", kind: "datetime-local" },
+  ], false, "America/New_York");
+  assert.equal(payload.dueAt, "2026-10-10T14:00:00.000Z");
+});
+
 test("missing and cleared progress scores remain null while zero remains a score", () => {
   for (const value of [null, "", "0", "76.5"]) {
     const payload = recordPayload("progress", { score: value }, [{ name: "score", kind: "number" }], true);

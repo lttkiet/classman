@@ -10,7 +10,7 @@ import {
 import { useLanguage } from "@/components/LanguageProvider";
 import { useWorkspaceFormat } from "@/components/WorkspaceFormatProvider";
 import { useConfirmDialog } from "@/components/ui/confirm-provider";
-import { formatDateTime, formatTime } from "@/lib/format";
+import { formatDateTime, formatTime, zonedDateTimeToIso } from "@/lib/format";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
@@ -61,6 +61,7 @@ export function LessonWorkspace({ sessionId }: { sessionId: string }) {
   const [busy, setBusy] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [centreCancelled, setCentreCancelled] = useState(false);
+  const [correctionReason, setCorrectionReason] = useState("");
   const [tab, setTab] = useState<"materials" | "homework" | "notes" | "progress">("materials");
   const [teachers, setTeachers] = useState<{ id: string; name: string }[]>([]);
   const [coverId, setCoverId] = useState("");
@@ -68,7 +69,7 @@ export function LessonWorkspace({ sessionId }: { sessionId: string }) {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [response, teamResponse] = await Promise.all([fetch(`/api/v1/sessions/${sessionId}`, { cache: "no-store" }), fetch("/api/v1/team", { cache: "no-store" })]);
+      const response = await fetch(`/api/v1/sessions/${sessionId}`, { cache: "no-store" });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error ?? "Could not load this lesson.");
       const data = result.data as SessionDetail;
@@ -79,9 +80,14 @@ export function LessonWorkspace({ sessionId }: { sessionId: string }) {
         overrideEffect: "",
         overrideReason: "",
       }])));
-      if (teamResponse.ok) {
-        const team = await teamResponse.json();
-        setTeachers(team.data.map((member: { user: { id: string; name: string } }) => member.user));
+      if (data.isManager) {
+        const teamResponse = await fetch("/api/v1/team", { cache: "no-store" });
+        if (teamResponse.ok) {
+          const team = await teamResponse.json();
+          setTeachers(team.data.map((member: { user: { id: string; name: string } }) => member.user));
+        }
+      } else {
+        setTeachers([]);
       }
       setError("");
     } catch (cause) {
@@ -92,7 +98,11 @@ export function LessonWorkspace({ sessionId }: { sessionId: string }) {
   useEffect(() => { void Promise.resolve().then(load); }, [load]);
 
   useEffect(() => {
-    const guard = (event: BeforeUnloadEvent) => { if (!dirty) return; event.preventDefault(); };
+    const guard = (event: BeforeUnloadEvent) => {
+      if (!dirty) return;
+      event.preventDefault();
+      event.returnValue = "";
+    };
     window.addEventListener("beforeunload", guard);
     return () => window.removeEventListener("beforeunload", guard);
   }, [dirty]);
@@ -145,6 +155,7 @@ export function LessonWorkspace({ sessionId }: { sessionId: string }) {
         setNotice(t("Session cancelled.")); setDirty(false); await load();
         return;
       }
+      const reason = correctionReason.trim();
       const response = await fetch(`/api/v1/sessions/${sessionId}/attendance`, {
         method: "PUT", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -154,13 +165,13 @@ export function LessonWorkspace({ sessionId }: { sessionId: string }) {
             attendance: draft[participant.learnerId]?.attendance ?? "NOT_MARKED",
             noticeGiven: draft[participant.learnerId]?.noticeGiven ?? false,
             overrideEffect: draft[participant.learnerId]?.overrideEffect || null,
-            overrideReason: draft[participant.learnerId]?.overrideReason || null,
+            overrideReason: draft[participant.learnerId]?.overrideReason || (session.completedAt ? reason : "") || null,
           })),
         }),
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error ?? "Could not save attendance.");
-      setNotice(t("Attendance saved.")); setDirty(false); await load();
+      setNotice(t("Attendance saved.")); setDirty(false); setCorrectionReason(""); await load();
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not save attendance."); }
     finally { setBusy(false); }
   }
@@ -245,11 +256,15 @@ export function LessonWorkspace({ sessionId }: { sessionId: string }) {
   async function addHomework(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
+    const dueAtValue = String(form.get("dueAt") ?? "");
+    const dueAt = dueAtValue
+      ? zonedDateTimeToIso(dueAtValue.slice(0, 10), dueAtValue.slice(11, 16) || "00:00", timezone)
+      : null;
     const response = await fetch("/api/v1/homework", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         title: form.get("title"), description: form.get("description") || null,
-        dueAt: form.get("dueAt") ? new Date(`${String(form.get("dueAt"))}:00+07:00`).toISOString() : null,
+        dueAt,
         learnerIds: session?.participants.map((participant) => participant.learnerId) ?? [],
       }),
     });
@@ -284,7 +299,7 @@ export function LessonWorkspace({ sessionId }: { sessionId: string }) {
       </div>
       <div className="lesson-actions">
         <Button asChild variant="secondary"><Link href={`/messages?session=${session.id}`}><MessageSquare size={14} /> {t("Message")}</Link></Button>
-        {session.canEdit && session.status !== "COMPLETED" && <Button variant="ghost" size="sm" onClick={() => void complete()} disabled={busy}><Check size={14} /> {t("Complete")}</Button>}
+        {session.canEdit && session.status === "SCHEDULED" && <Button variant="ghost" size="sm" onClick={() => void complete()} disabled={busy}><Check size={14} /> {t("Complete")}</Button>}
         {session.canEdit && <Button type="button" variant="ghost" size="sm" aria-label={t("Delete session")} onClick={() => void removeSession()} disabled={busy}><Trash2 size={14} /></Button>}
       </div>
     </div>
@@ -309,7 +324,13 @@ export function LessonWorkspace({ sessionId }: { sessionId: string }) {
           })}
         </div>
         <div className="attendance-save">
-          <Button disabled={busy || !session.canEdit || (session.participants.length === 0 && !centreCancelled)} onClick={() => void saveAttendance()}>{busy ? t("Saving…") : t("Save attendance")}</Button>
+          {session.completedAt && session.canEdit && (
+            <div className="field">
+              <Label htmlFor="attendance-correction-reason">{t("Correction reason")} *</Label>
+              <Input id="attendance-correction-reason" value={correctionReason} onChange={(event) => { setCorrectionReason(event.target.value); setDirty(true); }} placeholder={t("Why is this completed session being corrected?")} maxLength={500} />
+            </div>
+          )}
+          <Button disabled={busy || !session.canEdit || session.status === "CANCELLED" || (session.completedAt && !correctionReason.trim()) || (session.participants.length === 0 && !centreCancelled)} onClick={() => void saveAttendance()}>{busy ? t("Saving…") : t("Save attendance")}</Button>
         </div>
       </section>
 

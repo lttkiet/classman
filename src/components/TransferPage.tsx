@@ -4,6 +4,8 @@ import Link from "next/link";
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { ArrowRight, ArrowRightLeft, Check, Clock3, X } from "lucide-react";
 import { useLanguage } from "@/components/LanguageProvider";
+import { useWorkspaceFormat } from "@/components/WorkspaceFormatProvider";
+import { formatMediumDate } from "@/lib/format";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
@@ -128,12 +130,13 @@ export function TransferPage({ role, userId }: { role: string; userId: string })
 
 function TransferCard({ request, action, busy, incoming = false, compact = false, readOnly = false }: { request: Transfer; action: (id: string, action: "accept" | "decline" | "cancel") => Promise<void>; busy: boolean; incoming?: boolean; compact?: boolean; readOnly?: boolean }) {
   const { language, t } = useLanguage();
+  const { timezone } = useWorkspaceFormat();
   const pending = request.status === "PENDING";
   const learnerName = request.group?.name ?? request.enrolment?.learner.name ?? request.learner?.name ?? t("Class");
   const primaryHref = request.group ? `/classes/${request.group.id}` : request.enrolment?.learner ? `/students/${request.enrolment.learner.id}` : request.learner ? `/students/${request.learner.id}` : null;
   const detail = request.enrolment ? `${request.enrolment.group?.name ?? request.enrolment.subject ?? t("One-to-one")}` : request.group?.subject ?? "";
   return <article className={`transfer-card ${compact ? "compact" : ""}`}>
-    <div className="transfer-card-main"><div className="person-avatar">{learnerName.split(" ").map((part) => part[0]).join("").slice(0, 2).toUpperCase()}</div><div className="transfer-copy">{primaryHref ? <Link href={primaryHref} className="text-link"><strong>{learnerName}</strong></Link> : <strong>{learnerName}</strong>}{detail && <span>{request.enrolment?.group ? <Link href={`/classes/${request.enrolment.group.id}`} className="text-link">{detail}</Link> : detail}</span>}<span>{t(incoming ? "From {name}" : "To {name}", { name: incoming ? request.requester.name : request.targetTeacher.name })} · {new Intl.DateTimeFormat(language === "vi" ? "vi-VN" : "en", { month: "short", day: "numeric", year: "numeric" }).format(new Date(request.createdAt))}</span>{request.message && <p>{request.message}</p>}{request.responseMessage && <p className="transfer-response">{t("Response: {message}", { message: request.responseMessage })}</p>}</div><span className={`transfer-status ${request.status.toLowerCase()}`}>{t(statusLabel[request.status])}</span></div>
+    <div className="transfer-card-main"><div className="person-avatar">{learnerName.split(" ").map((part) => part[0]).join("").slice(0, 2).toUpperCase()}</div><div className="transfer-copy">{primaryHref ? <Link href={primaryHref} className="text-link"><strong>{learnerName}</strong></Link> : <strong>{learnerName}</strong>}{detail && <span>{request.enrolment?.group ? <Link href={`/classes/${request.enrolment.group.id}`} className="text-link">{detail}</Link> : detail}</span>}<span>{t(incoming ? "From {name}" : "To {name}", { name: incoming ? request.requester.name : request.targetTeacher.name })} · {formatMediumDate(request.createdAt, language, timezone)}</span>{request.message && <p>{request.message}</p>}{request.responseMessage && <p className="transfer-response">{t("Response: {message}", { message: request.responseMessage })}</p>}</div><span className={`transfer-status ${request.status.toLowerCase()}`}>{t(statusLabel[request.status])}</span></div>
     {pending && !readOnly && <div className="transfer-actions">{incoming ? <><Button disabled={busy} onClick={() => void action(request.id, "accept")}><Check size={13} />{t("Accept")}</Button><Button variant="ghost" size="sm" disabled={busy} onClick={() => void action(request.id, "decline")}><X size={13} />{t("Decline")}</Button></> : <Button variant="ghost" size="sm" disabled={busy} onClick={() => void action(request.id, "cancel")}><X size={13} />{t("Cancel")}</Button>}</div>}
   </article>;
 }

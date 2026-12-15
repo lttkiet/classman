@@ -59,7 +59,9 @@ function teacherScope(resource: ResourceName, userId: string): Filter {
       return { OR: [{ teacherId: userId }, { covers: { some: { teacherId: userId } } }] };
     case "notes":
     case "progress":
-      return { OR: [{ teacherId: userId }, { learner: learnerAccessWhere(userId) }] };
+      // Teachers can always read their own notes/progress; other teachers'
+      // records are visible only when explicitly shared for an assigned learner.
+      return { OR: [{ teacherId: userId }, { visibility: "SHARED", learner: learnerAccessWhere(userId) }] };
     case "assignments":
       return { OR: [{ learner: learnerAccessWhere(userId) }, { group: groupAccessWhere(userId) }, { targets: { some: { learner: learnerAccessWhere(userId) } } }] };
     case "groups":
@@ -69,6 +71,8 @@ function teacherScope(resource: ResourceName, userId: string): Filter {
         OR: [
           { group: groupAccessWhere(userId) },
           { grade: { classes: { some: groupAccessWhere(userId) } } },
+          // General lesson-library templates without a class or grade are shared.
+          { groupId: null, gradeId: null },
         ],
       };
   }
@@ -629,6 +633,14 @@ export async function addGroupLearner(ctx: WorkspaceContext, groupId: string, le
     const link = await tx.groupLearner.upsert({ where: { groupId_learnerId: { groupId, learnerId } }, create: { groupId, learnerId }, update: {} });
     const existing = await tx.enrolment.findFirst({ where: { centerId: ctx.center.id, learnerId, groupId, status: "ACTIVE" } });
     if (!existing) await tx.enrolment.create({ data: { centerId: ctx.center.id, learnerId, groupId, teacherId: group?.mainTeacherId ?? ctx.user.id, subject: group?.subject ?? null, level: group?.level ?? null, createdById: ctx.user.id } });
+    await recordAudit({
+      centerId: ctx.center.id,
+      actorId: ctx.user.id,
+      entityType: "TeachingGroup",
+      entityId: groupId,
+      action: "group.learner_added",
+      after: { learnerId, learnerName: learner.name },
+    }, tx);
     return link;
   });
 }
@@ -636,9 +648,33 @@ export async function addGroupLearner(ctx: WorkspaceContext, groupId: string, le
 export async function removeGroupLearner(ctx: WorkspaceContext, groupId: string, learnerId: string) {
   if (!(await teacherCanManageGroup(ctx, groupId))) throw new WorkspaceError("Managers are required to manage class rosters.", 403);
   await requireGroup(ctx, groupId);
+  const learner = await db.learner.findFirst({ where: { id: learnerId, centerId: ctx.center.id }, select: { id: true, name: true } });
+  if (!learner) throw new WorkspaceError("Student not found in this center.", 404);
+  const [otherClassEnrolments, otherGroupLinks] = await Promise.all([
+    db.enrolment.count({
+      where: {
+        centerId: ctx.center.id,
+        learnerId,
+        status: "ACTIVE",
+        AND: [{ groupId: { not: null } }, { groupId: { not: groupId } }],
+      },
+    }),
+    db.groupLearner.count({ where: { learnerId, groupId: { not: groupId } } }),
+  ]);
+  if (otherClassEnrolments === 0 && otherGroupLinks === 0) {
+    throw new WorkspaceError("A student must belong to at least one class.", 422);
+  }
   await db.$transaction(async (tx) => {
     await tx.groupLearner.deleteMany({ where: { groupId, learnerId } });
     await tx.enrolment.updateMany({ where: { centerId: ctx.center.id, groupId, learnerId, status: "ACTIVE" }, data: { status: "ARCHIVED", endDate: new Date() } });
+    await recordAudit({
+      centerId: ctx.center.id,
+      actorId: ctx.user.id,
+      entityType: "TeachingGroup",
+      entityId: groupId,
+      action: "group.learner_removed",
+      before: { learnerId, learnerName: learner.name },
+    }, tx);
   });
 }
 

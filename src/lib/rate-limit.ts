@@ -33,6 +33,7 @@ export const RATE_LIMITS = {
   workspaceExport: { limit: 10, windowMs: 60 * 60_000 },
   invitationSend: { limit: 30, windowMs: 60 * 60_000 },
   messageSend: { limit: 60, windowMs: 60 * 60_000 },
+  feesExport: { limit: 30, windowMs: 60 * 60_000 },
 } as const satisfies Record<string, RateLimitPolicy>;
 
 export class RateLimitError extends WorkspaceError {

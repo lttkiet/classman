@@ -58,9 +58,9 @@ const weekdayLabel: Record<number, string> = { 1: "Mon", 2: "Tue", 3: "Wed", 4: 
 
 export function GradePage({ gradeId }: { gradeId: string }) {
   const { t, language } = useLanguage();
-  const { timezone, currency } = useWorkspaceFormat();
+  const { currency } = useWorkspaceFormat();
   const { confirm } = useConfirmDialog();
-  const date = (value: string) => formatMediumDate(value, language, timezone);
+  const calendarDate = (value: string) => formatMediumDate(value, language, "UTC");
   const [data, setData] = useState<GradeDetail | null>(null);
   const [teachers, setTeachers] = useState<{ id: string; name: string }[]>([]);
   const [grades, setGrades] = useState<{ id: string; name: string; status: string }[]>([]);
@@ -212,9 +212,9 @@ export function GradePage({ gradeId }: { gradeId: string }) {
   }
 
   function formatPeriod(startDate: string | null, endDate: string | null) {
-    if (startDate && endDate) return `${date(startDate)} – ${date(endDate)}`;
-    if (startDate) return t("From {date}", { date: date(startDate) });
-    if (endDate) return t("Until {date}", { date: date(endDate) });
+    if (startDate && endDate) return `${calendarDate(startDate)} – ${calendarDate(endDate)}`;
+    if (startDate) return t("From {date}", { date: calendarDate(startDate) });
+    if (endDate) return t("Until {date}", { date: calendarDate(endDate) });
     return "—";
   }
 

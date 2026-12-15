@@ -67,11 +67,23 @@ async function eligibleContacts(ctx: WorkspaceContext, learnerIds: string[], rec
   const learnerWhere = isManager(ctx.membership.role)
     ? { centerId: ctx.center.id }
     : { centerId: ctx.center.id, ...learnerAccessWhere(ctx.user.id) };
+  const uniqueLearnerIds = [...new Set(learnerIds)];
+  const learners = await db.learner.findMany({
+    where: { id: { in: uniqueLearnerIds }, ...learnerWhere },
+    select: { id: true },
+  });
+  if (learners.length !== uniqueLearnerIds.length) {
+    throw new WorkspaceError("Choose students from this center.", 422);
+  }
   const contacts = await db.parentContact.findMany({
-    where: { learnerId: { in: learnerIds }, learner: learnerWhere, ...(recipientIds.length ? { id: { in: recipientIds } } : { receivesUpdates: true }) },
+    where: { centerId: ctx.center.id, learnerId: { in: uniqueLearnerIds }, learner: learnerWhere, ...(recipientIds.length ? { id: { in: recipientIds } } : { receivesUpdates: true }) },
     include: { learner: { select: { id: true } } },
   });
   if (!contacts.length) throw new WorkspaceError("Choose at least one parent contact with an email address.", 422);
+  const uniqueRecipientIds = [...new Set(recipientIds)];
+  if (uniqueRecipientIds.length && contacts.length !== uniqueRecipientIds.length) {
+    throw new WorkspaceError("Choose parent contacts belonging to the selected students.", 422);
+  }
   return contacts;
 }
 
@@ -143,7 +155,7 @@ export async function sendMessage(ctx: WorkspaceContext, input: unknown) {
       subject,
       body,
       channel: data.channel,
-      status: data.send === false ? "DRAFT" : "DRAFT",
+      status: "DRAFT",
       recipients: {
         create: contacts.map((contact) => ({ centerId: ctx.center.id, learnerId: contact.learnerId, parentContactId: contact.id })),
       },

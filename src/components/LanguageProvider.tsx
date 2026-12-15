@@ -12,7 +12,12 @@ const LanguageContext = createContext<LanguageContextValue | null>(null);
 export function LanguageProvider({ children }: { children: React.ReactNode }) {
   const [language, setLanguageState] = useState<Language>("en");
   useEffect(() => {
-    const stored = window.localStorage.getItem("teach-portal-language");
+    let stored: string | null = null;
+    try {
+      stored = window.localStorage.getItem("teach-portal-language");
+    } catch {
+      // Storage can be unavailable in private browsing; fall back to the cookie.
+    }
     const cookie = document.cookie.split("; ").find((part) => part.startsWith("teach-language="))?.split("=")[1];
     const selected = stored === "vi" || cookie === "vi" ? "vi" : "en";
     document.documentElement.lang = selected;
@@ -21,7 +26,11 @@ export function LanguageProvider({ children }: { children: React.ReactNode }) {
   }, []);
   const setLanguage = useCallback((next: Language) => {
     setLanguageState(next);
-    window.localStorage.setItem("teach-portal-language", next);
+    try {
+      window.localStorage.setItem("teach-portal-language", next);
+    } catch {
+      // Keep the cookie and in-memory choice when storage is unavailable.
+    }
     document.cookie = `teach-language=${next}; Path=/; Max-Age=31536000; SameSite=Lax`;
     document.documentElement.lang = next;
   }, []);

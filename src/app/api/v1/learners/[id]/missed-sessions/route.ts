@@ -47,6 +47,7 @@ export async function GET(request: Request, { params }: RouteContext) {
           kind: "LESSON",
           remaining: { gt: 0 },
           sourceSessionId: { not: null },
+          OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
         },
         select: { id: true, sourceSessionId: true, remaining: true, expiresAt: true },
       }),

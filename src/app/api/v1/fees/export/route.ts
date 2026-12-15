@@ -4,11 +4,12 @@ import { isManager } from "@/lib/access";
 import { learnerAccessWhere } from "@/lib/access-scope";
 import { jsonError } from "@/lib/http";
 import { readEnumParam } from "@/lib/pagination";
+import { enforceUserRateLimit, RATE_LIMITS } from "@/lib/rate-limit";
 import { requireWorkspace } from "@/lib/workspace";
 
 function csvCell(value: unknown): string {
   const raw = value === null || value === undefined ? "" : String(value);
-  const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  const safe = /^\s*[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
   return `"${safe.replace(/"/g, '""')}"`;
 }
 
@@ -19,6 +20,7 @@ function toCsv(headers: string[], rows: unknown[][]): string {
 export async function GET(request: Request) {
   try {
     const ctx = await requireWorkspace();
+    enforceUserRateLimit("fees.export", RATE_LIMITS.feesExport, ctx.user.id);
     const kind = readEnumParam(request, "type", ["charges", "payments"] as const) ?? "charges";
     const manager = isManager(ctx.membership.role);
     const learnerFilter = manager ? {} : { learner: learnerAccessWhere(ctx.user.id) };

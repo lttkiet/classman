@@ -1,6 +1,7 @@
 import { CenterRole } from "@prisma/client";
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
+import { recordAudit } from "@/lib/audit";
 import { jsonError, readFormData } from "@/lib/http";
 import { libraryVisibilityWhere } from "@/lib/library-access";
 import { ALLOWED_LIBRARY_TYPES, validateUpload } from "@/lib/upload";
@@ -79,6 +80,14 @@ export async function POST(request: Request) {
         content: validated.data,
       },
       select: { id: true, title: true },
+    });
+    await recordAudit({
+      centerId: ctx.center.id,
+      actorId: ctx.user.id,
+      entityType: "LibraryDocument",
+      entityId: document.id,
+      action: "library.uploaded",
+      after: { title: document.title, scope: parsed.data.scope },
     });
     return NextResponse.json({ data: document }, { status: 201 });
   } catch (error) {

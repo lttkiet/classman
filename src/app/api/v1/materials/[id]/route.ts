@@ -13,8 +13,22 @@ export async function DELETE(request: Request, { params }: RouteContext) {
     const { id } = await params;
     const material = await db.material.findFirst({ where: { id, centerId: ctx.center.id } });
     if (!material) throw new WorkspaceError("Material not found.", 404);
-    const session = material.sessionId ? await db.teachingSession.findFirst({ where: { id: material.sessionId, centerId: ctx.center.id } }) : null;
-    const canDelete = isManager(ctx.membership.role) || material.uploadedById === ctx.user.id || session?.teacherId === ctx.user.id;
+    const [session, group] = await Promise.all([
+      material.sessionId
+        ? db.teachingSession.findFirst({
+            where: { id: material.sessionId, centerId: ctx.center.id },
+            select: { teacherId: true, covers: { where: { teacherId: ctx.user.id }, select: { id: true } } },
+          })
+        : Promise.resolve(null),
+      material.groupId
+        ? db.teachingGroup.findFirst({ where: { id: material.groupId, centerId: ctx.center.id }, select: { mainTeacherId: true } })
+        : Promise.resolve(null),
+    ]);
+    const canDelete = isManager(ctx.membership.role)
+      || material.uploadedById === ctx.user.id
+      || session?.teacherId === ctx.user.id
+      || Boolean(session?.covers.length)
+      || group?.mainTeacherId === ctx.user.id;
     if (!canDelete) throw new WorkspaceError("You cannot remove this material.", 403);
     await db.material.delete({ where: { id } });
     await recordAudit({ centerId: ctx.center.id, actorId: ctx.user.id, entityType: "Material", entityId: id, action: "material.deleted", before: { title: material.title } });

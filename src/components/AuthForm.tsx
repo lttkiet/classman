@@ -120,8 +120,8 @@ export function AuthForm({ initialMode, supportContact }: { initialMode: Mode; s
         if (password !== confirmPassword) throw new Error("The new passwords do not match.");
         const result = await authClient.resetPassword({ newPassword: password, token });
         if (result.error) throw new Error(result.error.message ?? "Unable to reset your password.");
-        setMessage("Your password is updated. You can sign in now.");
         switchMode("login");
+        setMessage("Your password is updated. You can sign in now.");
       }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Something went wrong.");

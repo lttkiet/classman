@@ -23,7 +23,7 @@ type ClassDetail = {
   id: string; name: string; subject: string | null; level: string | null; description: string | null; status: string;
   startDate: string | null; endDate: string | null;
   tuitionType: string | null; tuitionAmount: number | null; tuitionPeriodType: string | null; tuitionCredits: number | null;
-  gradeId: string | null; mainTeacherId: string | null; isManager: boolean;
+  gradeId: string | null; mainTeacherId: string | null; canManage: boolean; isManager: boolean;
   mainTeacher: { id: string; name: string; email: string } | null;
   grade: { id: string; name: string; tuitionType?: string | null; tuitionAmount?: number | null; tuitionPeriodType?: string | null; tuitionCredits?: number | null } | null;
   enrolments: { id: string; status: string; startDate: string; endDate: string | null; subject: string | null; learner: { id: string; name: string; level: string | null }; tuitionPlan: { type: string; amount: number; credits: number | null } | null }[];
@@ -46,6 +46,7 @@ export function ClassPage({ groupId }: { groupId: string }) {
   const { t, language } = useLanguage();
   const { timezone, currency } = useWorkspaceFormat();
   const date = (value: string) => formatMediumDate(value, language, timezone);
+  const calendarDate = (value: string) => formatMediumDate(value, language, "UTC");
   const { confirm } = useConfirmDialog();
   const router = useRouter();
   const [data, setData] = useState<ClassDetail | null>(null);
@@ -80,18 +81,18 @@ export function ClassPage({ groupId }: { groupId: string }) {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [response, learnersResponse, gradesResponse, teamResponse] = await Promise.all([
-        fetch(`/api/v1/classes/${groupId}`, { cache: "no-store" }),
-        fetch("/api/v1/students", { cache: "no-store" }),
-        fetch("/api/v1/grades", { cache: "no-store" }),
-        fetch("/api/v1/team", { cache: "no-store" }),
-      ]);
+      const response = await fetch(`/api/v1/classes/${groupId}`, { cache: "no-store" });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error ?? "Could not load this class.");
       setData(result.data);
+      const [learnersResponse, gradesResponse, teamResponse] = await Promise.all([
+        fetch("/api/v1/students", { cache: "no-store" }),
+        fetch("/api/v1/grades", { cache: "no-store" }),
+        result.data?.isManager ? fetch("/api/v1/team", { cache: "no-store" }) : Promise.resolve(null),
+      ]);
       if (learnersResponse.ok) setLearners((await learnersResponse.json()).data ?? []);
       if (gradesResponse.ok) setGrades((await gradesResponse.json()).data ?? []);
-      if (teamResponse.ok) {
+      if (teamResponse?.ok) {
         const teamRows = (await teamResponse.json()).data ?? [];
         setTeachers(teamRows.map((member: { user: Teacher }) => member.user));
       }
@@ -295,15 +296,15 @@ export function ClassPage({ groupId }: { groupId: string }) {
 
   return <main className="page-content">
     <div className="page-heading">
-      <div>{(data.subject || data.level || data.grade) && <div className="eyebrow">{[data.subject, data.level].filter(Boolean).join(" · ")}{data.grade ? <>{(data.subject || data.level) ? " · " : ""}<Link href={`/grades/${data.grade.id}`} className="text-link">{data.grade.name}</Link></> : null}</div>}<h1>{data.name}</h1><p>{data.mainTeacher ? t("Main teacher: {name}", { name: data.mainTeacher.name }) : t("No main teacher assigned")} · {t(activeCount === 1 ? "{count} active student" : "{count} active students", { count: activeCount })}{(data.startDate || data.endDate) ? ` · ${t("Period")}: ${data.startDate ? date(data.startDate) : "—"} – ${data.endDate ? date(data.endDate) : "—"}` : ""}{effectiveTuition ? ` · ${t(effectiveTuition.type === "PACKAGE" ? "Prepaid package" : effectiveTuition.periodType === "TERM" ? "Per term" : "Monthly")}: ${formatMoney(effectiveTuition.amount, currency, language)}` : ""}</p></div>
-      <div className="lesson-actions">{data.isManager && <Button type="button" variant="outline" onClick={() => setEditingTuition(true)}><ReceiptText size={14} />{t("Tuition")}</Button>}<Button type="button" variant="outline" onClick={openEdit}><Pencil size={14} />{t("Edit")}</Button><Button asChild variant="secondary"><Link href={`/transfers?class=${groupId}`}><ArrowRightLeft size={14} />{t("Transfer")}</Link></Button></div>
+      <div>{(data.subject || data.level || data.grade) && <div className="eyebrow">{[data.subject, data.level].filter(Boolean).join(" · ")}{data.grade ? <>{(data.subject || data.level) ? " · " : ""}<Link href={`/grades/${data.grade.id}`} className="text-link">{data.grade.name}</Link></> : null}</div>}<h1>{data.name}</h1><p>{data.mainTeacher ? t("Main teacher: {name}", { name: data.mainTeacher.name }) : t("No main teacher assigned")} · {t(activeCount === 1 ? "{count} active student" : "{count} active students", { count: activeCount })}{(data.startDate || data.endDate) ? ` · ${t("Period")}: ${data.startDate ? calendarDate(data.startDate) : "—"} – ${data.endDate ? calendarDate(data.endDate) : "—"}` : ""}{effectiveTuition ? ` · ${t(effectiveTuition.type === "PACKAGE" ? "Prepaid package" : effectiveTuition.periodType === "TERM" ? "Per term" : "Monthly")}: ${formatMoney(effectiveTuition.amount, currency, language)}` : ""}</p></div>
+      <div className="lesson-actions">{data.isManager && <Button type="button" variant="outline" onClick={() => setEditingTuition(true)}><ReceiptText size={14} />{t("Tuition")}</Button>}{data.canManage && <><Button type="button" variant="outline" onClick={openEdit}><Pencil size={14} />{t("Edit")}</Button><Button asChild variant="secondary"><Link href={`/transfers?class=${groupId}`}><ArrowRightLeft size={14} />{t("Transfer")}</Link></Button></>}</div>
     </div>
     {error && <div className="auth-error" role="alert">{t(error)}<Button variant="ghost" size="sm" onClick={() => setError("")}><X size={13} /></Button></div>}
     {notice && <div className="transfer-notice" role="status"><Check size={14} />{t(notice)}</div>}
     <div className="dashboard-grid" style={{ gridTemplateColumns: "minmax(0,1.2fr) minmax(300px,.8fr)", alignItems: "start" }}>
       <div style={{ display: "flex", flexDirection: "column", gap: 18, minWidth: 0 }}>
         <section className="panel">
-          <div className="panel-header"><div><h2 className="panel-title">{t("Roster")}</h2></div><div className="panel-header-actions"><Badge>{activeCount}</Badge><Button type="button" variant="outline" size="sm" aria-expanded={enrolOpen} aria-controls="roster-enrol-form" onClick={() => setEnrolOpen((open) => !open)}><Plus size={13} />{t("Enrol student")}</Button></div></div>
+          <div className="panel-header"><div><h2 className="panel-title">{t("Roster")}</h2></div><div className="panel-header-actions"><Badge>{activeCount}</Badge>{data.canManage && <Button type="button" variant="outline" size="sm" aria-expanded={enrolOpen} aria-controls="roster-enrol-form" onClick={() => setEnrolOpen((open) => !open)}><Plus size={13} />{t("Enrol student")}</Button>}</div></div>
           {roster.length > 0 && (
             <div className="section-toolbar" style={{ padding: "0 16px 12px" }}>
               <label className="search-field"><Search size={14} /><Input aria-label={t("Search roster")} placeholder={t("Search students…")} value={rosterSearch} onChange={(event) => setRosterSearch(event.target.value)} /></label>
@@ -328,7 +329,7 @@ export function ClassPage({ groupId }: { groupId: string }) {
               )}
             </div>
           )}
-          {visibleSelectedIds.length > 0 && (
+          {data.canManage && visibleSelectedIds.length > 0 && (
             <div className="mx-4 mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/50 px-3 py-2 text-sm" role="region" aria-label={t("Roster bulk actions")}>
               <div className="flex items-center gap-2">
                 <strong>{t("{count} selected", { count: visibleSelectedIds.length })}</strong>
@@ -344,8 +345,8 @@ export function ClassPage({ groupId }: { groupId: string }) {
               </div>
             </div>
           )}
-          <div className="table-wrap"><Table className="data-table compact-table"><thead><tr><th className="w-10"><Checkbox aria-label={t("Select all students")} checked={filteredRoster.length > 0 && filteredRoster.every((entry) => selectedLearnerIds.includes(entry.learner.id))} onCheckedChange={(checked) => setSelectedLearnerIds(checked ? filteredRoster.map((entry) => entry.learner.id) : [])} /></th><th>{t("Student")}</th><th className="hidden md:table-cell">{t("Started")}</th><th className="hidden md:table-cell">{t("Tuition")}</th><th>{t("Status")}</th><th aria-label={t("Actions")} /></tr></thead><tbody>{filteredRoster.map((enrolment) => <tr key={enrolment.id}><td><Checkbox aria-label={t("Select student")} checked={selectedLearnerIds.includes(enrolment.learner.id)} onCheckedChange={(checked) => setSelectedLearnerIds((current) => checked ? [...current, enrolment.learner.id] : current.filter((id) => id !== enrolment.learner.id))} /></td><td><Link href={`/students/${enrolment.learner.id}`} className="person-name text-link">{enrolment.learner.name}</Link></td><td className="hidden md:table-cell">{date(enrolment.startDate)}</td><td className="hidden md:table-cell">{enrolment.tuitionPlan ? `${t(enrolment.tuitionPlan.type === "PACKAGE" ? "Package" : "Fixed period")} · ${enrolment.tuitionPlan.credits ?? ""}` : t("Not set")}</td><td><Badge variant={enrolment.status === "ACTIVE" ? "default" : "secondary"}>{t(enrolment.status.toLowerCase())}</Badge></td><td>{enrolment.status === "ACTIVE" && ("groupOnly" in enrolment ? <Button variant="ghost" size="sm" onClick={() => void removeGroupStudent(enrolment.learner.id, enrolment.learner.name)} aria-label={t("Remove student")}><Trash2 size={13} /></Button> : <Button variant="ghost" size="sm" onClick={() => void removeEnrolment(enrolment.id, enrolment.learner.name)} aria-label={t("End enrolment")}><Trash2 size={13} /></Button>)}</td></tr>)}{!filteredRoster.length && <tr><td colSpan={6}><p className="empty-copy" style={{ margin: 0, padding: "16px 0" }}>{hasRosterFilters ? t("No matching students") : t("No students yet")}</p></td></tr>}</tbody></Table></div>
-          {enrolOpen && <form id="roster-enrol-form" className="inline-form roster-form" onSubmit={(event) => void enrol(event)}>
+          <div className="table-wrap"><Table className="data-table compact-table"><thead><tr><th className="w-10">{data.canManage && <Checkbox aria-label={t("Select all students")} checked={filteredRoster.length > 0 && filteredRoster.every((entry) => selectedLearnerIds.includes(entry.learner.id))} onCheckedChange={(checked) => setSelectedLearnerIds(checked ? filteredRoster.map((entry) => entry.learner.id) : [])} />}</th><th>{t("Student")}</th><th className="hidden md:table-cell">{t("Started")}</th><th className="hidden md:table-cell">{t("Tuition")}</th><th>{t("Status")}</th><th aria-label={t("Actions")} /></tr></thead><tbody>{filteredRoster.map((enrolment) => <tr key={enrolment.id}><td>{data.canManage && <Checkbox aria-label={t("Select student")} checked={selectedLearnerIds.includes(enrolment.learner.id)} onCheckedChange={(checked) => setSelectedLearnerIds((current) => checked ? [...current, enrolment.learner.id] : current.filter((id) => id !== enrolment.learner.id))} />}</td><td><Link href={`/students/${enrolment.learner.id}`} className="person-name text-link">{enrolment.learner.name}</Link></td><td className="hidden md:table-cell">{date(enrolment.startDate)}</td><td className="hidden md:table-cell">{enrolment.tuitionPlan ? `${t(enrolment.tuitionPlan.type === "PACKAGE" ? "Package" : "Fixed period")} · ${enrolment.tuitionPlan.credits ?? ""}` : t("Not set")}</td><td><Badge variant={enrolment.status === "ACTIVE" ? "default" : "secondary"}>{t(enrolment.status.toLowerCase())}</Badge></td><td>{data.canManage && enrolment.status === "ACTIVE" && ("groupOnly" in enrolment ? <Button variant="ghost" size="sm" onClick={() => void removeGroupStudent(enrolment.learner.id, enrolment.learner.name)} aria-label={t("Remove student")}><Trash2 size={13} /></Button> : <Button variant="ghost" size="sm" onClick={() => void removeEnrolment(enrolment.id, enrolment.learner.name)} aria-label={t("End enrolment")}><Trash2 size={13} /></Button>)}</td></tr>)}{!filteredRoster.length && <tr><td colSpan={6}><p className="empty-copy" style={{ margin: 0, padding: "16px 0" }}>{hasRosterFilters ? t("No matching students") : t("No students yet")}</p></td></tr>}</tbody></Table></div>
+          {data.canManage && enrolOpen && <form id="roster-enrol-form" className="inline-form roster-form" onSubmit={(event) => void enrol(event)}>
             <div className="field"><Label htmlFor="learnerId">{t("Student")}</Label><Select id="learnerId" name="learnerId" required><option value="">{t("Select student")}</option>{learners.filter((learner) => !roster.some((entry) => entry.learner.id === learner.id && entry.status === "ACTIVE")).map((learner) => <option key={learner.id} value={learner.id}>{learner.name}</option>)}</Select></div>
             <div className="field"><Label htmlFor="startDate">{t("Start")}</Label><Input id="startDate" name="startDate" type="date" /></div>
             <div className="field"><Label htmlFor="tuitionType">{t("Plan")}</Label><Select id="tuitionType" name="tuitionType"><option value="">{t("No plan")}</option><option value="FIXED_PERIOD">{t("Fixed period")}</option><option value="PACKAGE">{t("Prepaid package")}</option></Select></div>
@@ -364,11 +365,11 @@ export function ClassPage({ groupId }: { groupId: string }) {
       <div style={{ display: "flex", flexDirection: "column", gap: 18, minWidth: 0 }}>
         <section className="panel">
           <div className="panel-header"><div><h2 className="panel-title">{t("Weekly schedule")}</h2></div><CalendarDays size={17} color="var(--green)" /></div>
-          <div className="record-panel">{data.schedulePatterns.map((pattern) => <div className="schedule-pattern" key={pattern.id}><div><strong>{pattern.weekdays.split(",").map((day) => weekdayLabel[Number(day)]).join(" · ")} · {pattern.startTime}–{pattern.endTime}</strong><span>{t("From {date}", { date: date(pattern.effectiveFrom) })}{pattern.generatedThrough ? ` · ${t("Generated through {date}", { date: date(pattern.generatedThrough) })}` : ""}</span></div><div className="lesson-actions"><Button variant="ghost" size="sm" onClick={() => void generate(pattern.id)}>{t("Generate")}</Button></div><form className="inline-form skip-form" onSubmit={(event) => void skipDate(event, pattern.id)}><div className="field"><Label htmlFor={`skip-date-${pattern.id}`}>{t("Date to skip")}</Label><Input id={`skip-date-${pattern.id}`} name="date" type="date" required /></div><div className="field"><Label htmlFor={`skip-reason-${pattern.id}`}>{t("Reason")}</Label><Input id={`skip-reason-${pattern.id}`} name="reason" placeholder={t("Reason")} /></div><Button type="submit" variant="ghost" size="sm">{t("Skip date")}</Button></form></div>)}{!data.schedulePatterns.length && <p className="empty-copy">{t("No schedule yet")}</p>}
-            <form className="schedule-form" onSubmit={(event) => void addPattern(event)}>
+          <div className="record-panel">{data.schedulePatterns.map((pattern) => <div className="schedule-pattern" key={pattern.id}><div><strong>{pattern.weekdays.split(",").map((day) => weekdayLabel[Number(day)]).join(" · ")} · {pattern.startTime}–{pattern.endTime}</strong><span>{t("From {date}", { date: date(pattern.effectiveFrom) })}{pattern.generatedThrough ? ` · ${t("Generated through {date}", { date: date(pattern.generatedThrough) })}` : ""}</span></div>{data.canManage && <div className="lesson-actions"><Button variant="ghost" size="sm" onClick={() => void generate(pattern.id)}>{t("Generate")}</Button></div>}{data.canManage && <form className="inline-form skip-form" onSubmit={(event) => void skipDate(event, pattern.id)}><div className="field"><Label htmlFor={`skip-date-${pattern.id}`}>{t("Date to skip")}</Label><Input id={`skip-date-${pattern.id}`} name="date" type="date" required /></div><div className="field"><Label htmlFor={`skip-reason-${pattern.id}`}>{t("Reason")}</Label><Input id={`skip-reason-${pattern.id}`} name="reason" placeholder={t("Reason")} /></div><Button type="submit" variant="ghost" size="sm">{t("Skip date")}</Button></form>}</div>)}{!data.schedulePatterns.length && <p className="empty-copy">{t("No schedule yet")}</p>}
+            {data.canManage && <form className="schedule-form" onSubmit={(event) => void addPattern(event)}>
               <div className="day-picker">{weekdays.map((day) => <Button key={day} type="button" variant={days.includes(day) ? "default" : "ghost"} size="sm" aria-pressed={days.includes(day)} onClick={() => setDays((current) => current.includes(day) ? current.filter((item) => item !== day) : [...current, day])}>{weekdayLabel[day]}</Button>)}</div>
               <div className="inline-form"><div className="field"><Label htmlFor="pattern-start">{t("Start time")}</Label><Input id="pattern-start" type="time" value={patternStart} onChange={(event) => setPatternStart(event.target.value)} /></div><div className="field"><Label htmlFor="pattern-end">{t("End time")}</Label><Input id="pattern-end" type="time" value={patternEnd} onChange={(event) => setPatternEnd(event.target.value)} /></div><div className="field"><Label htmlFor="pattern-effective-from">{t("Effective from")}</Label><Input id="pattern-effective-from" name="effectiveFrom" type="date" required /></div><Button type="submit" disabled={!days.length}><Plus size={13} />{t("Save pattern")}</Button></div>
-            </form>
+            </form>}
           </div>
         </section>
 
@@ -397,13 +398,13 @@ export function ClassPage({ groupId }: { groupId: string }) {
                 {!data.gradeDocuments.length && <p className="field-hint">{t("No grade materials yet.")} <Link href="/library" className="text-link">{t("Add in library")}</Link></p>}
               </div>
             )}
-            <form className="inline-form" onSubmit={(event) => void addMaterial(event)}><div className="field"><Label htmlFor="material-title">{t("Material title")}</Label><Input id="material-title" name="title" required /></div><div className="field"><Label htmlFor="material-url">{t("Link")}</Label><Input id="material-url" name="url" type="url" /></div><Button type="submit"><Plus size={13} />{t("Add")}</Button></form>
+            {data.canManage && <form className="inline-form" onSubmit={(event) => void addMaterial(event)}><div className="field"><Label htmlFor="material-title">{t("Material title")}</Label><Input id="material-title" name="title" required /></div><div className="field"><Label htmlFor="material-url">{t("Link")}</Label><Input id="material-url" name="url" type="url" /></div><Button type="submit"><Plus size={13} />{t("Add")}</Button></form>}
           </div>
         </section>
       </div>
     </div>
 
-    {editing && <DialogShell labelledBy="edit-class-heading" onClose={() => setEditing(false)}>
+    {editing && data.canManage && <DialogShell labelledBy="edit-class-heading" onClose={() => setEditing(false)}>
       <header className="modal-head"><div><h2 id="edit-class-heading">{t("Edit class")}</h2></div><Button variant="ghost" size="sm" onClick={() => setEditing(false)} aria-label={t("Close")}><X size={17} /></Button></header>
       <form className="modal-body" onSubmit={(event) => void saveClass(event)}>
         <div className="form-grid">

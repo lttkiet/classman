@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { Download, Check, Copy, Mail, Pencil, RefreshCw, Search, Settings2, Trash2, UserPlus, X } from "lucide-react";
 import { useLanguage } from "@/components/LanguageProvider";
@@ -25,6 +26,7 @@ const initials = (name: string) => name.split(" ").map((part) => part[0]).join("
 
 export function SettingsPage({ role }: { role: string }) {
   const { t, language } = useLanguage();
+  const router = useRouter();
   const { timezone: workspaceTimezone } = useWorkspaceFormat();
   const { confirm } = useConfirmDialog();
   const owner = role === "OWNER";
@@ -101,6 +103,7 @@ export function SettingsPage({ role }: { role: string }) {
       if (!response.ok) throw new Error(result.error ?? "Could not save workspace settings.");
       setNotice(t("Workspace settings saved."));
       setEditingCenter(false);
+      router.refresh();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not save workspace settings.");
     } finally {
